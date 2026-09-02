@@ -1,0 +1,28 @@
+[workspace]
+members = ["crates/rgbctl", "crates/rgbctl-cli"]
+default-members = ["crates/rgbctl-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/wangl-cc/rgbctl"
+publish = false
+
+[workspace.dependencies]
+clap = { version = "4.5", features = ["derive"] }
+i2cdev = "0.6.2"
+nix = { version = "0.26.4", default-features = false, features = ["fs"] }
+thiserror = "2.0"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

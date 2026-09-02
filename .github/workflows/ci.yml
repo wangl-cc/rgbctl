@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - name: Check formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Run Clippy
+        run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+      - name: Run tests
+        run: cargo +stable test --locked --workspace --all-features
+      - name: Verify systemd unit
+        run: |
+          cargo +stable build --locked
+          sudo install -m 0755 target/debug/rgbctl /usr/bin/rgbctl
+          test "$(systemd-escape --template=rgbctl@.service 'dram:off')" = 'rgbctl@dram:off.service'
+          systemd-analyze verify --man=no --instance='dram:off' systemd/rgbctl@.service
+      - name: Build RPM
+        run: |
+          cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
+          cargo +stable build --release --locked
+          cargo +stable generate-rpm -p crates/rgbctl-cli
+      - name: Inspect RPM
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes rpm
+          rpm_file="$(find target/generate-rpm -maxdepth 1 -type f -name '*.rpm' -print -quit)"
+          test -n "$rpm_file"
+          rpm -K "$rpm_file"
+          rpm -qip "$rpm_file"
+          rpm -qlp "$rpm_file" > rpm-files.txt
+          grep -Fxq /usr/bin/rgbctl rpm-files.txt
+          grep -Fxq /usr/lib/systemd/system/rgbctl@.service rpm-files.txt
+          grep -Fxq /usr/share/doc/rgbctl/docs/supported-hardware.md rpm-files.txt
+          grep -Fxq /usr/share/doc/rgbctl/docs/fedora-iot.md rpm-files.txt
+          grep -Fxq /usr/share/doc/rgbctl/LICENSE rpm-files.txt
+          grep -Fxq /usr/share/licenses/rgbctl/LICENSE rpm-files.txt
+          rpm -qp --obsoletes "$rpm_file" | grep -Fxq 'dram-rgbctl < 0.2.0'
+          rpm -qp --provides "$rpm_file" | grep -Fxq 'dram-rgbctl = 0.2.0'
+
+  msrv:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install minimum supported Rust
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - name: Test minimum supported Rust
+        run: cargo +1.85.0 test --locked --workspace --all-features

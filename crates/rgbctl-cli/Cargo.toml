@@ -1,0 +1,42 @@
+[package]
+name = "rgbctl-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Lightweight oneshot CLI for allowlisted RGB hardware"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rgbctl"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+clap.workspace = true
+rgbctl = { path = "../rgbctl" }
+
+[lints]
+workspace = true
+
+[package.metadata.generate-rpm]
+name = "rgbctl"
+release = "1"
+auto-req = "builtin"
+require-sh = false
+assets = [
+    { source = "target/release/rgbctl", dest = "/usr/bin/rgbctl", mode = "755" },
+    { source = "systemd/rgbctl@.service", dest = "/usr/lib/systemd/system/rgbctl@.service", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/rgbctl/README.md", mode = "644", doc = true },
+    { source = "docs/supported-hardware.md", dest = "/usr/share/doc/rgbctl/docs/supported-hardware.md", mode = "644", doc = true },
+    { source = "docs/fedora-iot.md", dest = "/usr/share/doc/rgbctl/docs/fedora-iot.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/doc/rgbctl/LICENSE", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/licenses/rgbctl/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.obsoletes]
+"dram-rgbctl" = "< 0.2.0"
+
+[package.metadata.generate-rpm.provides]
+"dram-rgbctl" = "= 0.2.0"
