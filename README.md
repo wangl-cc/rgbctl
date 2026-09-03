@@ -65,9 +65,9 @@ A successful oneshot service showing `inactive (dead)` is normal. systemd perfor
 
 ## Safety
 
-The program uses an exact allowlist for the DMI identity, SMBus adapter, and ENE addresses `0x71` and `0x73`, and checks the target signature before writing.
+The program uses an exact allowlist for the DMI identity, SMBus adapter, and ENE addresses `0x71` and `0x73`. It checks the generic ENE signature and rejects the known-incompatible `Micron` ENE firmware marker before writing lighting state.
 
-It does not scan the I2C bus, access SPD, use ENE address remapping, or save lighting state persistently. `flock` is a cooperative lock between rgbctl instances and does not prevent other I2C software from accessing the bus.
+It does not scan the I2C bus, access SPD, use ENE address remapping, or save lighting state persistently. The firmware check uses the ENE register-selection command for readback but does not write the command-value register used to change lighting state. `flock` is a cooperative lock between rgbctl instances and does not prevent other I2C software from accessing the bus.
 
 The ENE protocol is not vendor-documented. These restrictions reduce wrong-target risk but cannot guarantee hardware or firmware safety or prove device health.
 

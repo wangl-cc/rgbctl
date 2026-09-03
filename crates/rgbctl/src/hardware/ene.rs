@@ -4,6 +4,8 @@
 //!
 //! This backend has no bus scan, force-address operation, SPD access, ENE
 //! address remapping, or persistent controller write.
+//! Firmware compatibility reads select an internal ENE register but never
+//! write the command-value register used to change lighting state.
 
 use crate::domain::State;
 use i2cdev::core::I2CDevice;
@@ -17,6 +19,11 @@ const ENE_SIGNATURE_LEN: u8 = 16;
 
 const ENE_COMMAND_REGISTER: u8 = 0x00;
 const ENE_COMMAND_VALUE: u8 = 0x01;
+const ENE_COMMAND_READ: u8 = 0x81;
+const ENE_REGISTER_MICRON_CHECK: u16 = 0x1030;
+const MICRON_FIRMWARE_MARKER: &[u8] = b"Micron\0";
+// Preserve the terminating NUL to match OpenRGB's strcmp(identifier, "Micron")
+// compatibility check rather than rejecting identifiers with that prefix.
 const ENE_REGISTER_DIRECT: u16 = 0x8020;
 const ENE_REGISTER_MODE: u16 = 0x8021;
 const ENE_REGISTER_SPEED: u16 = 0x8022;
@@ -65,6 +72,24 @@ pub(super) enum EneError {
         actual: u8,
         expected: u8,
     },
+    #[error(
+        "register-select write failed at 0x{address:02X} while reading register 0x{register:04X}"
+    )]
+    RegisterReadSelect {
+        address: u16,
+        register: u16,
+        #[source]
+        source: BoxError,
+    },
+    #[error("register read failed at 0x{address:02X}, register 0x{register:04X}")]
+    RegisterRead {
+        address: u16,
+        register: u16,
+        #[source]
+        source: BoxError,
+    },
+    #[error("known-incompatible Micron ENE firmware at fixed address 0x{address:02X}")]
+    IncompatibleMicronFirmware { address: u16 },
     #[error(
         "register-select write failed at 0x{address:02X}, register 0x{register:04X}, value 0x{value:02X}"
     )]
@@ -172,6 +197,35 @@ impl<D: SmbusIo> EneController<D> {
         Ok(())
     }
 
+    fn read_register(&mut self, register: u16) -> Result<u8, EneError> {
+        self.device
+            .write_word_data(ENE_COMMAND_REGISTER, register.swap_bytes())
+            .map_err(|source| EneError::RegisterReadSelect {
+                address: self.address,
+                register,
+                source: Box::new(source),
+            })?;
+        self.device
+            .read_byte_data(ENE_COMMAND_READ)
+            .map_err(|source| EneError::RegisterRead {
+                address: self.address,
+                register,
+                source: Box::new(source),
+            })
+    }
+
+    fn reject_incompatible_firmware(&mut self) -> Result<(), EneError> {
+        for (offset, &expected) in MICRON_FIRMWARE_MARKER.iter().enumerate() {
+            let register = ENE_REGISTER_MICRON_CHECK + offset as u16;
+            if self.read_register(register)? != expected {
+                return Ok(());
+            }
+        }
+        Err(EneError::IncompatibleMicronFirmware {
+            address: self.address,
+        })
+    }
+
     fn write_register(&mut self, register: u16, value: u8) -> Result<(), EneError> {
         self.device
             .write_word_data(ENE_COMMAND_REGISTER, register.swap_bytes())
@@ -248,6 +302,9 @@ impl<D: SmbusIo> EneBackend<D> {
         for controller in &mut self.controllers {
             controller.verify_signature()?;
         }
+        for controller in &mut self.controllers {
+            controller.reject_incompatible_firmware()?;
+        }
         Ok(())
     }
 
@@ -276,9 +333,10 @@ impl<D: SmbusIo> EneBackend<D> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApplyError, ENE_COMMAND_REGISTER, ENE_COMMAND_VALUE, ENE_REGISTER_APPLY,
-        ENE_REGISTER_DIRECT, ENE_REGISTER_DIRECTION, ENE_REGISTER_MODE, ENE_REGISTER_SPEED,
-        ENE_SIGNATURE_LEN, ENE_SIGNATURE_START, EneBackend, EneController, EneError, SmbusIo,
+        ApplyError, ENE_COMMAND_READ, ENE_COMMAND_REGISTER, ENE_COMMAND_VALUE, ENE_REGISTER_APPLY,
+        ENE_REGISTER_DIRECT, ENE_REGISTER_DIRECTION, ENE_REGISTER_MICRON_CHECK, ENE_REGISTER_MODE,
+        ENE_REGISTER_SPEED, ENE_SIGNATURE_LEN, ENE_SIGNATURE_START, EneBackend, EneController,
+        EneError, MICRON_FIRMWARE_MARKER, SmbusIo,
     };
     use crate::domain::State;
     use std::cell::RefCell;
@@ -319,12 +377,14 @@ mod tests {
     #[derive(Default)]
     struct MockState {
         operations: Vec<Operation>,
+        firmware_bytes: Option<(u16, Vec<u8>)>,
         signature_override: Option<(u16, u8, u8)>,
         fail_on: Option<Operation>,
     }
 
     struct MockSmbus {
         address: u16,
+        selected_register: Option<u16>,
         state: Rc<RefCell<MockState>>,
     }
 
@@ -346,13 +406,29 @@ mod tests {
                 register,
             })?;
             let state = self.state.borrow();
-            match state.signature_override {
-                Some((address, overridden_register, value))
-                    if address == self.address && overridden_register == register =>
-                {
-                    Ok(value)
-                }
-                _ => Ok(register - ENE_SIGNATURE_START),
+            if register != ENE_COMMAND_READ {
+                return match state.signature_override {
+                    Some((address, overridden_register, value))
+                        if address == self.address && overridden_register == register =>
+                    {
+                        Ok(value)
+                    }
+                    _ => Ok(register - ENE_SIGNATURE_START),
+                };
+            }
+
+            let selected_register = self
+                .selected_register
+                .expect("register read should follow register selection");
+            let offset = selected_register
+                .checked_sub(ENE_REGISTER_MICRON_CHECK)
+                .map(usize::from);
+            match &state.firmware_bytes {
+                Some((address, bytes)) if *address == self.address => Ok(offset
+                    .and_then(|offset| bytes.get(offset))
+                    .copied()
+                    .unwrap_or(0xFF)),
+                _ => Ok(0xFF),
             }
         }
 
@@ -361,7 +437,11 @@ mod tests {
                 address: self.address,
                 register,
                 value,
-            })
+            })?;
+            if register == ENE_COMMAND_REGISTER {
+                self.selected_register = Some(value.swap_bytes());
+            }
+            Ok(())
         }
 
         fn write_byte_data(&mut self, register: u8, value: u8) -> Result<(), Self::Error> {
@@ -383,6 +463,7 @@ mod tests {
                     address,
                     device: MockSmbus {
                         address,
+                        selected_register: None,
                         state: Rc::clone(&state),
                     },
                 })
@@ -395,6 +476,20 @@ mod tests {
             address,
             register: ENE_SIGNATURE_START + offset,
         })
+    }
+
+    fn firmware_read(address: u16, register: u16) -> [Operation; 2] {
+        [
+            Operation::WriteWord {
+                address,
+                register: ENE_COMMAND_REGISTER,
+                value: register.swap_bytes(),
+            },
+            Operation::Read {
+                address,
+                register: ENE_COMMAND_READ,
+            },
+        ]
     }
 
     #[test]
@@ -436,6 +531,7 @@ mod tests {
         backend.apply(State::Rainbow).unwrap();
 
         let mut expected = signature_reads(0x71).collect::<Vec<_>>();
+        expected.extend(firmware_read(0x71, ENE_REGISTER_MICRON_CHECK));
         for (register, value) in [
             (ENE_REGISTER_MODE, 0x05),
             (ENE_REGISTER_SPEED, 0x02),
@@ -522,6 +618,88 @@ mod tests {
     }
 
     #[test]
+    fn micron_firmware_is_rejected_before_state_writes() {
+        let state = Rc::new(RefCell::new(MockState {
+            firmware_bytes: Some((0x73, MICRON_FIRMWARE_MARKER.to_vec())),
+            ..MockState::default()
+        }));
+        let mut backend = mock_backend(&[0x71, 0x73], Rc::clone(&state));
+
+        let error = backend.apply(State::Off).unwrap_err();
+
+        assert!(matches!(
+            error,
+            ApplyError::Preflight {
+                source: EneError::IncompatibleMicronFirmware { address: 0x73 }
+            }
+        ));
+        let mut expected = signature_reads(0x71)
+            .chain(signature_reads(0x73))
+            .collect::<Vec<_>>();
+        expected.extend(firmware_read(0x71, ENE_REGISTER_MICRON_CHECK));
+        for offset in 0..MICRON_FIRMWARE_MARKER.len() {
+            expected.extend(firmware_read(
+                0x73,
+                ENE_REGISTER_MICRON_CHECK + offset as u16,
+            ));
+        }
+        assert_eq!(state.borrow().operations, expected);
+    }
+
+    #[test]
+    fn micron_prefix_without_nul_is_not_rejected() {
+        let state = Rc::new(RefCell::new(MockState {
+            firmware_bytes: Some((0x71, b"MicronX".to_vec())),
+            ..MockState::default()
+        }));
+        let mut backend = mock_backend(&[0x71], Rc::clone(&state));
+
+        backend.verify().unwrap();
+
+        let mut expected = signature_reads(0x71).collect::<Vec<_>>();
+        for offset in 0..MICRON_FIRMWARE_MARKER.len() {
+            expected.extend(firmware_read(
+                0x71,
+                ENE_REGISTER_MICRON_CHECK + offset as u16,
+            ));
+        }
+        assert_eq!(state.borrow().operations, expected);
+    }
+
+    #[test]
+    fn firmware_marker_read_failure_prevents_state_writes() {
+        let failed_operation = Operation::Read {
+            address: 0x71,
+            register: ENE_COMMAND_READ,
+        };
+        let state = Rc::new(RefCell::new(MockState {
+            fail_on: Some(failed_operation.clone()),
+            ..MockState::default()
+        }));
+        let mut backend = mock_backend(&[0x71], Rc::clone(&state));
+
+        let error = backend.apply(State::Off).unwrap_err();
+
+        assert!(matches!(
+            error,
+            ApplyError::Preflight {
+                source: EneError::RegisterRead {
+                    address: 0x71,
+                    register: ENE_REGISTER_MICRON_CHECK,
+                    ..
+                }
+            }
+        ));
+        let operations = &state.borrow().operations;
+        assert_eq!(operations.last(), Some(&failed_operation));
+        assert!(
+            operations
+                .iter()
+                .all(|operation| !matches!(operation, Operation::WriteByte { .. }))
+        );
+    }
+
+    #[test]
     fn write_failure_reports_partial_progress_and_stops() {
         let failed_operation = Operation::WriteByte {
             address: 0x71,
@@ -553,7 +731,7 @@ mod tests {
         ));
         let operations = &state.borrow().operations;
         assert_eq!(operations.last(), Some(&failed_operation));
-        assert_eq!(operations.len(), usize::from(ENE_SIGNATURE_LEN) + 4);
+        assert_eq!(operations.len(), usize::from(ENE_SIGNATURE_LEN) + 6);
     }
 
     #[test]
@@ -588,6 +766,6 @@ mod tests {
         ));
         let operations = &state.borrow().operations;
         assert_eq!(operations.last(), Some(&failed_operation));
-        assert_eq!(operations.len(), usize::from(ENE_SIGNATURE_LEN) * 2 + 9);
+        assert_eq!(operations.len(), usize::from(ENE_SIGNATURE_LEN) * 2 + 13);
     }
 }

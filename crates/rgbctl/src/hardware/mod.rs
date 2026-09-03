@@ -202,7 +202,10 @@ impl DeviceController {
         self.backend.target_label()
     }
 
-    /// Verifies every fixed target without intentionally changing its state.
+    /// Verifies every fixed target without changing its lighting state.
+    ///
+    /// The compatibility check selects internal ENE registers for readback,
+    /// but does not write the command-value register used to change state.
     pub fn verify(&mut self) -> Result<(), Error> {
         self.backend
             .verify()

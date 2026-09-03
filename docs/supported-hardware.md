@@ -2,7 +2,7 @@
 
 # Supported hardware
 
-Only the exact profile below is supported. The I2C bus number is discovered dynamically at runtime.
+The configuration below is the only configuration validated on real hardware. The I2C bus number is discovered dynamically at runtime.
 
 | Component | Supported value |
 | --- | --- |
@@ -18,4 +18,6 @@ Only the exact profile below is supported. The I2C bus number is discovered dyna
 | SMBus adapter PCI ID | `1022:790b` |
 | ENE RGB addresses | `0x71`, `0x73` |
 
-Matching this profile reduces the risk of writing to the wrong target. It is not a health check or a guarantee of hardware or firmware safety.
+At runtime, rgbctl verifies the DMI fields, SMBus adapter name and PCI ID, fixed ENE addresses, generic ENE signature, and absence of the known-incompatible `Micron` firmware marker. The memory model and part number above record the validated configuration; rgbctl does not authenticate the DIMM model.
+
+These checks reduce the risk of writing to the wrong target. They are not a health check or a guarantee that unvalidated hardware or firmware is compatible. Disable the boot service before replacing DIMMs, and do not re-enable it until the new configuration has been independently verified.
