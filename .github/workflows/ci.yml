@@ -24,9 +24,9 @@ jobs:
         run: |
           cargo +stable build --locked
           sudo install -m 0755 target/debug/rgbctl /usr/bin/rgbctl
-          test "$(systemd-escape --template=rgbctl@.service 'dram:off')" = 'rgbctl@dram:off.service'
-          cp systemd/rgbctl@.service "$RUNNER_TEMP/rgbctl@dram:off.service"
-          systemd-analyze verify --man=no "$RUNNER_TEMP/rgbctl@dram:off.service"
+          instance=$(systemd-escape --template=rgbctl@.service 'dram:off')
+          test "$instance" = 'rgbctl@dram:off.service'
+          systemd-analyze verify --man=no "systemd/rgbctl@.service:$instance"
       - name: Build RPM
         run: |
           cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
