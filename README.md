@@ -46,9 +46,10 @@ Only the exact hardware profile listed in [Supported hardware](docs/supported-ha
 
 ## systemd
 
-Only a local RPM installation provides the `rgbctl@.service` template. A CLI installed directly from the source checkout does not include this unit; see [Fedora IoT installation](docs/fedora-iot.md) for the local RPM workflow.
+The Fedora RPM and Nix package both install the `rgbctl@.service` template.
+On NixOS, import [the rgbctl module](https://github.com/wangl-cc/nixpkgs-loong#set-dram-lighting-at-boot) and set `services.rgbctl.dram.bootState` to `"off"` or `"rainbow"`.
 
-The instance argument uses the `DEVICE:STATE` form:
+For [Fedora IoT](docs/fedora-iot.md), install the RPM and enable the desired `DEVICE:STATE` instance:
 
 ```bash
 sudo systemctl enable --now rgbctl@dram:off.service
