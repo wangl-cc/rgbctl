@@ -25,7 +25,8 @@ jobs:
           cargo +stable build --locked
           sudo install -m 0755 target/debug/rgbctl /usr/bin/rgbctl
           test "$(systemd-escape --template=rgbctl@.service 'dram:off')" = 'rgbctl@dram:off.service'
-          systemd-analyze verify --man=no --instance='dram:off' systemd/rgbctl@.service
+          cp systemd/rgbctl@.service "$RUNNER_TEMP/rgbctl@dram:off.service"
+          systemd-analyze verify --man=no "$RUNNER_TEMP/rgbctl@dram:off.service"
       - name: Build RPM
         run: |
           cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
@@ -48,6 +49,14 @@ jobs:
           grep -Fxq /usr/share/licenses/rgbctl/LICENSE rpm-files.txt
           rpm -qp --obsoletes "$rpm_file" | grep -Fxq 'dram-rgbctl < 0.2.0'
           rpm -qp --provides "$rpm_file" | grep -Fxq 'dram-rgbctl = 0.2.0'
+
+      - name: Save verified RPM
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rgbctl-rpm-x86_64
+          path: target/generate-rpm/*.x86_64.rpm
+          if-no-files-found: error
 
   msrv:
     runs-on: ubuntu-24.04
