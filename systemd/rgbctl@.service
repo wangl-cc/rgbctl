@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply RGB state %I to allowlisted hardware after boot
+Description=Apply RGB mode %I to allowlisted hardware after boot
 Documentation=https://github.com/wangl-cc/rgbctl
 Wants=modprobe@i2c-dev.service modprobe@i2c-piix4.service
 After=modprobe@i2c-dev.service modprobe@i2c-piix4.service
@@ -7,8 +7,8 @@ StartLimitIntervalSec=60s
 StartLimitBurst=10
 
 [Service]
-Type=oneshot
-ExecStart=/usr/bin/rgbctl apply %I
+Type=exec
+ExecStart=/usr/local/bin/rgbctl apply %I
 Restart=no
 RestartForceExitStatus=75
 RestartSec=2s

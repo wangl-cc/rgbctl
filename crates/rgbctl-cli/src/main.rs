@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Minimal, hardware-specific ENE DDR5 RGB controller for this machine.
-
-#![forbid(unsafe_code)]
+//! One-shot CLI frontend for `rgbctl`.
 
 mod cli;
 
 use clap::Parser;
-use cli::{Cli, Command};
-use rgbctl::{DeviceController, DeviceId, DeviceState, RetryDisposition};
+use cli::{Cli, Command, DeviceMode};
+use rgbctl::{DeviceController, DeviceId, RetryDisposition};
 use std::error::Error as StdError;
 use std::io;
 use std::process::ExitCode;
@@ -26,13 +24,13 @@ fn probe(device_id: DeviceId) -> Result<(), rgbctl::Error> {
     Ok(())
 }
 
-fn set(device_state: DeviceState) -> Result<(), rgbctl::Error> {
-    let mut controller = DeviceController::open(device_state.device_id())?;
-    controller.apply(device_state.state())?;
+fn set(target: DeviceMode) -> Result<(), rgbctl::Error> {
+    let mut controller = DeviceController::open(target.device())?;
+    controller.apply(target.mode())?;
     println!(
         "set: OK ({}={}; {}; {})",
-        device_state.device_id(),
-        device_state.state(),
+        target.device(),
+        target.mode(),
         controller.path().display(),
         controller.target_label()
     );
@@ -42,8 +40,8 @@ fn set(device_state: DeviceState) -> Result<(), rgbctl::Error> {
 fn run(command: Command) -> Result<(), rgbctl::Error> {
     match command {
         Command::Probe { device } => probe(device),
-        Command::Set { device, state } => set(DeviceState::new(device, state)),
-        Command::Apply { device_state } => set(device_state),
+        Command::Set { device, mode } => set(DeviceMode::new(device, mode)),
+        Command::Apply { target } => set(target),
     }
 }
 

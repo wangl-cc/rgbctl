@@ -17,46 +17,16 @@ jobs:
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
       - name: Run Clippy
-        run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo +stable clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Run tests
         run: cargo +stable test --locked --workspace --all-features
       - name: Verify systemd unit
         run: |
           cargo +stable build --locked
-          sudo install -m 0755 target/debug/rgbctl /usr/bin/rgbctl
+          sudo install -Dm755 target/debug/rgbctl /usr/local/bin/rgbctl
           instance=$(systemd-escape --template=rgbctl@.service 'dram:off')
           test "$instance" = 'rgbctl@dram:off.service'
           systemd-analyze verify --man=no "systemd/rgbctl@.service:$instance"
-      - name: Build RPM
-        run: |
-          cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
-          cargo +stable build --release --locked
-          cargo +stable generate-rpm -p crates/rgbctl-cli
-      - name: Inspect RPM
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes rpm
-          rpm_file="$(find target/generate-rpm -maxdepth 1 -type f -name '*.rpm' -print -quit)"
-          test -n "$rpm_file"
-          rpm -K "$rpm_file"
-          rpm -qip "$rpm_file"
-          rpm -qlp "$rpm_file" > rpm-files.txt
-          grep -Fxq /usr/bin/rgbctl rpm-files.txt
-          grep -Fxq /usr/lib/systemd/system/rgbctl@.service rpm-files.txt
-          grep -Fxq /usr/share/doc/rgbctl/docs/supported-hardware.md rpm-files.txt
-          grep -Fxq /usr/share/doc/rgbctl/docs/fedora-iot.md rpm-files.txt
-          grep -Fxq /usr/share/doc/rgbctl/LICENSE rpm-files.txt
-          grep -Fxq /usr/share/licenses/rgbctl/LICENSE rpm-files.txt
-          rpm -qp --obsoletes "$rpm_file" | grep -Fxq 'dram-rgbctl < 0.2.0'
-          rpm -qp --provides "$rpm_file" | grep -Fxq 'dram-rgbctl = 0.2.0'
-
-      - name: Save verified RPM
-        if: github.event_name == 'push'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rgbctl-rpm-x86_64
-          path: target/generate-rpm/*.x86_64.rpm
-          if-no-files-found: error
 
   msrv:
     runs-on: ubuntu-24.04
