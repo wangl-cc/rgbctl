@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Hardware-access building blocks for controlling allowlisted RGB devices.
+//! Core library for allowlisted RGB hardware control.
 //!
-//! The library owns device identifiers, desired states, hardware matching,
-//! and controller access. Command-line parsing and process-level error
-//! reporting belong to the `rgbctl` binary.
+//! This crate owns logical device and mode models, host/platform verification,
+//! hardware allowlist profiles, and protocol drivers. Command-line parsing,
+//! `systemd` template instance syntax, and process exit codes belong to the
+//! `rgbctl-cli` binary crate.
 
-#![forbid(unsafe_code)]
+mod catalog;
+mod controller;
+mod drivers;
+mod error;
+mod model;
+mod platform;
 
-mod domain;
-mod hardware;
-
-pub use domain::{
-    DeviceId, DeviceState, ParseDeviceIdError, ParseDeviceStateError, ParseStateError, State,
-};
-pub use hardware::{ApplyProgress, DeviceController, Error, ErrorKind, RetryDisposition};
+pub use controller::DeviceController;
+pub use error::{Error, ErrorKind, RetryDisposition};
+pub use model::{DeviceId, Mode, ParseDeviceIdError, ParseModeError};

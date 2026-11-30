@@ -24,7 +24,7 @@ fn malformed_systemd_instance_exits_two_before_hardware_access() {
     let output = rgbctl(&["apply", "dram+off"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("expected DEVICE:STATE"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("expected DEVICE:MODE"));
 }
 
 #[test]
@@ -33,4 +33,12 @@ fn unsupported_device_exits_two_before_hardware_access() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported device"));
+}
+
+#[test]
+fn unsupported_mode_exits_two_before_hardware_access() {
+    let output = rgbctl(&["set", "dram", "on"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported mode"));
 }

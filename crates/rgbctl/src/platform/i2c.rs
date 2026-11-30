@@ -1,35 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Linux sysfs discovery for one explicitly allowed I2C adapter.
+//! Linux sysfs I2C adapter discovery and cooperative `flock` bus locking.
 
-use super::RetryDisposition;
+use crate::error::RetryDisposition;
 use nix::errno::Errno;
 use nix::fcntl::{FlockArg, flock};
-use std::fs;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-pub(super) const SYSFS_I2C_DEVICES: &str = "/sys/bus/i2c/devices";
-pub(super) const DEV_ROOT: &str = "/dev";
-pub(super) const DMI_ID_ROOT: &str = "/sys/class/dmi/id";
+pub(crate) const SYSFS_I2C_DEVICES: &str = "/sys/bus/i2c/devices";
+pub(crate) const DEV_ROOT: &str = "/dev";
 
 #[derive(Debug, Error)]
-pub(super) enum PlatformError {
-    #[error("cannot read DMI field {}", path.display())]
-    DmiRead {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("hardware profile mismatch for DMI {field}: got {actual:?}, expected {expected:?}")]
-    DmiMismatch {
-        field: &'static str,
-        actual: String,
-        expected: &'static str,
-    },
+pub(crate) enum I2cError {
     #[error("cannot read I2C adapter directory {}", path.display())]
     AdapterDirectory {
         path: PathBuf,
@@ -75,28 +61,28 @@ pub(super) enum PlatformError {
     },
 }
 
-fn lock_error(path: &Path, source: Errno) -> PlatformError {
-    if source == Errno::EAGAIN {
-        PlatformError::LockBusy {
-            path: path.to_owned(),
-            source,
-        }
-    } else {
-        PlatformError::LockFailed {
-            path: path.to_owned(),
-            source,
-        }
-    }
-}
-
-impl PlatformError {
-    pub(super) fn retry_disposition(&self) -> RetryDisposition {
+impl I2cError {
+    pub(crate) fn retry_disposition(&self) -> RetryDisposition {
         match self {
             Self::AdapterNotFound { .. } | Self::LockBusy { .. } => RetryDisposition::AfterDelay,
             Self::LockOpen { source, .. } if source.kind() == io::ErrorKind::NotFound => {
                 RetryDisposition::AfterDelay
             }
             _ => RetryDisposition::Never,
+        }
+    }
+}
+
+fn lock_error(path: &Path, source: Errno) -> I2cError {
+    if source == Errno::EAGAIN {
+        I2cError::LockBusy {
+            path: path.to_owned(),
+            source,
+        }
+    } else {
+        I2cError::LockFailed {
+            path: path.to_owned(),
+            source,
         }
     }
 }
@@ -109,50 +95,18 @@ fn format_paths(paths: &[PathBuf]) -> String {
         .join(", ")
 }
 
-pub(super) struct DmiMatch {
-    pub(super) board_vendor: &'static str,
-    pub(super) board_name: &'static str,
-    pub(super) board_version: &'static str,
-    pub(super) product_name: &'static str,
-}
-
-impl DmiMatch {
-    pub(super) fn verify(&self, dmi_root: &Path) -> Result<(), PlatformError> {
-        for (field, expected) in [
-            ("board_vendor", self.board_vendor),
-            ("board_name", self.board_name),
-            ("board_version", self.board_version),
-            ("product_name", self.product_name),
-        ] {
-            let path = dmi_root.join(field);
-            let actual = fs::read_to_string(&path).map_err(|source| PlatformError::DmiRead {
-                path: path.clone(),
-                source,
-            })?;
-            let actual = actual.trim();
-            if actual != expected {
-                return Err(PlatformError::DmiMismatch {
-                    field,
-                    actual: actual.to_owned(),
-                    expected,
-                });
-            }
-        }
-        Ok(())
-    }
-}
-
-pub(super) struct BusLock {
+/// Cooperative non-blocking exclusive lock on a `/dev/i2c-*` device node.
+pub(crate) struct BusLock {
     _file: File,
 }
 
 impl BusLock {
-    pub(super) fn acquire(path: &Path) -> Result<Self, PlatformError> {
+    pub(crate) fn acquire(path: &Path) -> Result<Self, I2cError> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(path)
-            .map_err(|source| PlatformError::LockOpen {
+            .map_err(|source| I2cError::LockOpen {
                 path: path.to_owned(),
                 source,
             })?;
@@ -162,11 +116,13 @@ impl BusLock {
     }
 }
 
-pub(super) struct AdapterMatch {
-    pub(super) label: &'static str,
-    pub(super) name: &'static str,
-    pub(super) pci_vendor_id: &'static str,
-    pub(super) pci_device_id: &'static str,
+/// Expected identity for one Linux I2C/SMBus adapter in sysfs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AdapterMatch {
+    pub(crate) label: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) pci_vendor_id: &'static str,
+    pub(crate) pci_device_id: &'static str,
 }
 
 impl AdapterMatch {
@@ -183,19 +139,19 @@ impl AdapterMatch {
     }
 }
 
-pub(super) fn find_i2c_adapter(
+pub(crate) fn find_i2c_adapter(
     sysfs_root: &Path,
     dev_root: &Path,
     expected: &AdapterMatch,
-) -> Result<PathBuf, PlatformError> {
+) -> Result<PathBuf, I2cError> {
     let mut candidates = Vec::new();
 
-    let entries = fs::read_dir(sysfs_root).map_err(|source| PlatformError::AdapterDirectory {
+    let entries = fs::read_dir(sysfs_root).map_err(|source| I2cError::AdapterDirectory {
         path: sysfs_root.to_owned(),
         source,
     })?;
     for entry in entries {
-        let entry = entry.map_err(|source| PlatformError::AdapterEntry {
+        let entry = entry.map_err(|source| I2cError::AdapterEntry {
             path: sysfs_root.to_owned(),
             source,
         })?;
@@ -213,7 +169,7 @@ pub(super) fn find_i2c_adapter(
         let matches =
             expected
                 .matches(&adapter_path)
-                .map_err(|source| PlatformError::AdapterInspect {
+                .map_err(|source| I2cError::AdapterInspect {
                     path: adapter_path.clone(),
                     source,
                 })?;
@@ -224,12 +180,13 @@ pub(super) fn find_i2c_adapter(
         candidates.push(dev_root.join(file_name));
     }
 
+    candidates.sort();
     match candidates.as_slice() {
         [candidate] => Ok(candidate.clone()),
-        [] => Err(PlatformError::AdapterNotFound {
+        [] => Err(I2cError::AdapterNotFound {
             label: expected.label,
         }),
-        _ => Err(PlatformError::AdapterAmbiguous {
+        _ => Err(I2cError::AdapterAmbiguous {
             label: expected.label,
             candidates,
         }),
@@ -256,10 +213,11 @@ fn pci_identity(adapter_path: &Path) -> io::Result<Option<(String, String)>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BusLock, DmiMatch, PlatformError, lock_error};
-    use crate::hardware::RetryDisposition;
+    use super::{AdapterMatch, BusLock, I2cError, find_i2c_adapter, lock_error};
+    use crate::error::RetryDisposition;
     use nix::errno::Errno;
     use std::fs;
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -267,48 +225,135 @@ mod tests {
 
     fn temp_path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "rgbctl-{}-{}-{name}",
+            "rgbctl-i2c-{}-{}-{name}",
             std::process::id(),
             NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
         ))
     }
 
-    fn test_dmi() -> DmiMatch {
-        DmiMatch {
-            board_vendor: "vendor",
-            board_name: "board",
-            board_version: "version",
-            product_name: "product",
+    fn expected_adapter() -> AdapterMatch {
+        AdapterMatch {
+            label: "AMD FCH DIMM SMBus port",
+            name: "smbus piix4 adapter port 0 at 0b00",
+            pci_vendor_id: "0x1022",
+            pci_device_id: "0x790b",
         }
     }
 
-    fn write_dmi(root: &Path) {
-        fs::create_dir(root).unwrap();
-        for (field, value) in [
-            ("board_vendor", "vendor"),
-            ("board_name", "board"),
-            ("board_version", "version"),
-            ("product_name", "product"),
-        ] {
-            fs::write(root.join(field), format!("{value}\n")).unwrap();
-        }
+    fn create_sysfs_adapter(
+        pci_root: &Path,
+        bus_root: &Path,
+        pci_slot: &str,
+        bus_name: &str,
+        adapter_name: &str,
+        vendor: &str,
+        device: &str,
+    ) {
+        let pci_dir = pci_root.join(pci_slot);
+        let adapter_dir = pci_dir.join(bus_name);
+        fs::create_dir_all(&adapter_dir).unwrap();
+        fs::write(pci_dir.join("vendor"), format!("{vendor}\n")).unwrap();
+        fs::write(pci_dir.join("device"), format!("{device}\n")).unwrap();
+        fs::write(adapter_dir.join("name"), format!("{adapter_name}\n")).unwrap();
+        symlink(&adapter_dir, bus_root.join(bus_name)).unwrap();
     }
 
     #[test]
-    fn dmi_requires_every_exact_field() {
-        let root = temp_path("dmi");
-        write_dmi(&root);
-        assert!(test_dmi().verify(&root).is_ok());
+    fn finds_unique_matching_adapter_across_sysfs_symlinks() {
+        let root = temp_path("find-unique");
+        let pci_root = root.join("devices");
+        let bus_root = root.join("bus");
+        fs::create_dir_all(&bus_root).unwrap();
 
-        fs::write(root.join("board_name"), "another-board\n").unwrap();
+        create_sysfs_adapter(
+            &pci_root,
+            &bus_root,
+            "0000:00:14.0",
+            "i2c-1",
+            "SMBus PIIX4 adapter port 0 at 0b00",
+            "0x1022",
+            "0x790B",
+        );
+        create_sysfs_adapter(
+            &pci_root,
+            &bus_root,
+            "0000:00:14.1",
+            "i2c-2",
+            "SMBus PIIX4 adapter port 2 at 0b00",
+            "0x1022",
+            "0x790b",
+        );
+        create_sysfs_adapter(
+            &pci_root,
+            &bus_root,
+            "0000:01:00.0",
+            "i2c-3",
+            "SMBus PIIX4 adapter port 0 at 0b00",
+            "0x10de",
+            "0x1234",
+        );
+        fs::create_dir(bus_root.join("1-0071")).unwrap();
+        fs::create_dir(bus_root.join("i2c-notanumber")).unwrap();
+
+        let path = find_i2c_adapter(&bus_root, Path::new("/dev"), &expected_adapter()).unwrap();
+        assert_eq!(path, PathBuf::from("/dev/i2c-1"));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reports_missing_adapter_as_retryable() {
+        let root = temp_path("find-none");
+        let pci_root = root.join("devices");
+        let bus_root = root.join("bus");
+        fs::create_dir_all(&bus_root).unwrap();
+
+        create_sysfs_adapter(
+            &pci_root,
+            &bus_root,
+            "0000:00:14.0",
+            "i2c-0",
+            "unrelated adapter",
+            "0x1022",
+            "0x790b",
+        );
+
+        let error =
+            find_i2c_adapter(&bus_root, Path::new("/dev"), &expected_adapter()).unwrap_err();
+        assert!(matches!(error, I2cError::AdapterNotFound { .. }));
+        assert_eq!(error.retry_disposition(), RetryDisposition::AfterDelay);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_ambiguous_matching_adapters_without_retry() {
+        let root = temp_path("find-ambiguous");
+        let pci_root = root.join("devices");
+        let bus_root = root.join("bus");
+        fs::create_dir_all(&bus_root).unwrap();
+
+        for (slot, bus) in [("0000:00:14.0", "i2c-1"), ("0000:00:14.1", "i2c-4")] {
+            create_sysfs_adapter(
+                &pci_root,
+                &bus_root,
+                slot,
+                bus,
+                "SMBus PIIX4 adapter port 0 at 0b00",
+                "0x1022",
+                "0x790b",
+            );
+        }
+
+        let error =
+            find_i2c_adapter(&bus_root, Path::new("/dev"), &expected_adapter()).unwrap_err();
         assert!(matches!(
-            test_dmi().verify(&root),
-            Err(PlatformError::DmiMismatch {
-                field: "board_name",
-                actual,
-                expected: "board",
-            }) if actual == "another-board"
+            error,
+            I2cError::AdapterAmbiguous { ref candidates, .. }
+                if candidates == &[PathBuf::from("/dev/i2c-1"), PathBuf::from("/dev/i2c-4")]
         ));
+        assert_eq!(error.retry_disposition(), RetryDisposition::Never);
+
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -321,7 +366,7 @@ mod tests {
         let Err(error) = BusLock::acquire(&path) else {
             panic!("a second holder unexpectedly acquired the lock");
         };
-        assert!(matches!(error, PlatformError::LockBusy { .. }));
+        assert!(matches!(error, I2cError::LockBusy { .. }));
         assert_eq!(error.retry_disposition(), RetryDisposition::AfterDelay);
         drop(first);
         assert!(BusLock::acquire(&path).is_ok());
@@ -331,11 +376,11 @@ mod tests {
     #[test]
     fn only_explicit_pre_access_conditions_are_retryable() {
         assert_eq!(
-            PlatformError::AdapterNotFound { label: "adapter" }.retry_disposition(),
+            I2cError::AdapterNotFound { label: "adapter" }.retry_disposition(),
             RetryDisposition::AfterDelay
         );
         assert_eq!(
-            PlatformError::LockOpen {
+            I2cError::LockOpen {
                 path: PathBuf::from("/dev/i2c-1"),
                 source: std::io::Error::from(std::io::ErrorKind::NotFound),
             }
@@ -348,15 +393,6 @@ mod tests {
         );
         assert_eq!(
             lock_error(Path::new("/dev/i2c-1"), Errno::EINVAL).retry_disposition(),
-            RetryDisposition::Never
-        );
-        assert_eq!(
-            PlatformError::DmiMismatch {
-                field: "board_name",
-                actual: "other".to_owned(),
-                expected: "board",
-            }
-            .retry_disposition(),
             RetryDisposition::Never
         );
     }
