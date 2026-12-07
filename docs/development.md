@@ -9,9 +9,9 @@ crates/
 ├── rgbctl/                  # Core hardware library (no CLI or systemd syntax)
 │   └── src/
 │       ├── lib.rs           # Public API exports
-│       ├── error.rs         # Driver-agnostic Error, ErrorKind, RetryDisposition
-│       ├── device.rs        # DeviceType, ModeInfo, Device trait (associated Mode), DynDevice
-│       ├── registry.rs      # DeviceRegistry, DeviceSelector, coordinated preflight/apply
+│       ├── error.rs         # Driver-agnostic Error and RetryDisposition
+│       ├── device.rs        # DeviceType, Device trait (associated Mode), DynDevice
+│       ├── registry.rs      # DeviceRegistry, DeviceSelector, coordinated mode apply
 │       ├── registry_tests.rs
 │       ├── bus/
 │       │   ├── mod.rs
@@ -44,10 +44,10 @@ crates/
 
 Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt, and unrelated I2C buses are excluded):
 
-| Platform | Sysfs adapter name prefix | PCI Vendor ID | PCI Device ID |
+| Platform | Sysfs adapter name prefix | PCI Vendor ID | Hardware verification status |
 | --- | --- | --- | --- |
-| AMD FCH / PIIX4 | `smbus piix4 adapter port 0` | `0x1022` | `0x790b`, `0x780b` |
-| Intel ICH / PCH (i801) | `smbus i801 adapter` | `0x8086` | any |
+| AMD FCH / PIIX4 | `smbus piix4 adapter port 0` | `0x1022` | Verified on real hardware (`1022:790b`) |
+| Intel ICH / PCH (i801) | `smbus i801 adapter` | `0x8086` | Adapted from OpenRGB / Linux `i2c-i801`; unit-tested with mock sysfs |
 
 ### Drivers
 
@@ -55,12 +55,12 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
 | --- | --- | --- | --- | --- |
 | `drivers::ene` | `dram` | `0x70..=0x76` | `off`, `rainbow` | 2x ADATA/XPG D500G 32 GB DDR5 (`AX5U6000C3032G-DW500G`) on MSI MPG B850 EDGE TI WIFI |
 
-#### ENE SMBus safety invariants
+## Safety & protocol boundaries
 
-- SPD EEPROMs (`0x50..=0x57`), ENE address remapping (`0x77`), and persistent save registers (`0x80F8`, `0x80F9`) are never touched.
-- Empty slots returning `ENXIO`/`EREMOTEIO` (no ACK) are skipped quietly.
-- Every populated target must match the 16-byte ENE signature (`0xA0..=0xAF`) and must not carry the NUL-terminated `"Micron\0"` incompatible firmware marker at `0x1030`.
-- No `unsafe` code (enforced workspace-wide via `[workspace.lints.rust] unsafe_code = "forbid"`).
+- **Scoped bus discovery**: only known DIMM/chipset SMBus host controllers are opened; SPD EEPROMs (`0x50..=0x57`), ENE `0x77` address remapping, DDR5 SPD page switching (`0x0B`), and persistent NVM save registers (`0x80F8`, `0x80F9`) are never used.
+- **Read-first detection**: `drivers::ene` verifies all 16 read-only signature bytes (`0xA0..=0xAF`) before issuing the indirect register-select write (`write_word_data(0x00, 0x1030)`) required by the ENE protocol to check and exclude `"Micron\0"` firmware.
+- **Concurrency limits**: `BusLock` (`flock` on `/dev/i2c-*`) only serializes `rgbctl` instances with each other and cannot protect multi-step SMBus sequences against external tools (OpenRGB, vendor software, `lm-sensors`) or kernel drivers.
+- **No automatic retry on hardware I/O**: only pre-access OS conditions (missing SMBus adapter, missing `/dev/i2c-*`, busy `flock`) return `RetryDisposition::AfterDelay` (`75`).
 
 ## Adding a new OpenRGB-derived device
 
@@ -73,7 +73,7 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
    done
    ```
 2. **Add bus support (if needed)** in `crates/rgbctl/src/bus/` (for example extending `is_supported_dimm_smbus_adapter` or adding a USB HID bus module).
-3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived preflight checks.
+3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived compatibility checks.
 4. **Register the detector** in `DeviceRegistry::discover()` in `crates/rgbctl/src/registry.rs`.
 5. **Verify** with `sudo rgbctl list` and `sudo rgbctl probe <target>` before applying any mode.
 
@@ -92,4 +92,5 @@ sudo install -Dm755 target/release/rgbctl /usr/local/bin/rgbctl
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 ```

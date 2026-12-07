@@ -62,15 +62,6 @@ impl FromStr for DeviceType {
     }
 }
 
-/// Metadata describing one lighting mode supported by a device.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ModeInfo {
-    /// Canonical mode name accepted by the device's `Mode::from_str`.
-    pub name: &'static str,
-    /// Short human-readable description shown by `rgbctl list`.
-    pub description: &'static str,
-}
-
 /// Strongly typed hardware device with a device-specific `Mode` type.
 pub trait Device {
     /// Mode type accepted and interpreted by this device.
@@ -92,21 +83,11 @@ pub trait Device {
     /// Transport location string (e.g. `"/dev/i2c-1 @ 0x71"`).
     fn location(&self) -> &str;
 
-    /// Modes supported by this device.
-    fn supported_modes(&self) -> &'static [ModeInfo];
+    /// Canonical mode names supported by this device.
+    fn supported_modes(&self) -> &'static [&'static str];
 
     /// Applies a strongly typed device mode to this verified device.
     fn apply_mode(&mut self, mode: Self::Mode) -> Result<(), BoxError>;
-}
-
-/// Error returned by [`DynDevice::apply_mode_str`] distinguishing mode-parsing
-/// failures from hardware application failures.
-#[derive(Debug)]
-pub enum DynApplyError {
-    /// The mode string was rejected by the device's `Mode` parser before any hardware write.
-    ParseMode(BoxError),
-    /// Applying the parsed mode to hardware failed.
-    Apply(BoxError),
 }
 
 /// Object-safe device handle allowing heterogeneous devices in a single registry.
@@ -121,12 +102,12 @@ pub trait DynDevice {
     fn name(&self) -> &str;
     /// Transport location string.
     fn location(&self) -> &str;
-    /// Modes supported by this device.
-    fn supported_modes(&self) -> &'static [ModeInfo];
+    /// Canonical mode names supported by this device.
+    fn supported_modes(&self) -> &'static [&'static str];
     /// Parses `mode` with the device's `Mode` type without touching hardware.
     fn validate_mode(&self, mode: &str) -> Result<(), BoxError>;
     /// Parses a mode string using the device's own `Mode` type and applies it.
-    fn apply_mode_str(&mut self, mode: &str) -> Result<(), DynApplyError>;
+    fn apply_mode_str(&mut self, mode: &str) -> Result<(), BoxError>;
 }
 
 impl<D: Device> DynDevice for D {
@@ -146,7 +127,7 @@ impl<D: Device> DynDevice for D {
         Device::location(self)
     }
 
-    fn supported_modes(&self) -> &'static [ModeInfo] {
+    fn supported_modes(&self) -> &'static [&'static str] {
         Device::supported_modes(self)
     }
 
@@ -156,10 +137,10 @@ impl<D: Device> DynDevice for D {
             .map_err(|error| Box::new(error) as BoxError)
     }
 
-    fn apply_mode_str(&mut self, mode: &str) -> Result<(), DynApplyError> {
+    fn apply_mode_str(&mut self, mode: &str) -> Result<(), BoxError> {
         let parsed = mode
             .parse::<D::Mode>()
-            .map_err(|error| DynApplyError::ParseMode(Box::new(error)))?;
-        Device::apply_mode(self, parsed).map_err(DynApplyError::Apply)
+            .map_err(|error| Box::new(error) as BoxError)?;
+        Device::apply_mode(self, parsed)
     }
 }

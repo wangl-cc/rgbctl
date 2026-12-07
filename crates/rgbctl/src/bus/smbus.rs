@@ -213,13 +213,10 @@ impl SmbusBus {
     }
 }
 
-fn is_supported_dimm_smbus_adapter(name: &str, pci_vendor: &str, pci_device: &str) -> bool {
+fn is_supported_dimm_smbus_adapter(name: &str, pci_vendor: &str) -> bool {
     match pci_vendor {
-        // AMD FCH / PIIX4 primary DIMM SMBus port (port 0 at 0b00; port 2 at 0b00 is auxiliary).
-        "0x1022" => {
-            matches!(pci_device, "0x790b" | "0x780b")
-                && name.starts_with("smbus piix4 adapter port 0")
-        }
+        // AMD FCH / PIIX4 primary DIMM SMBus port (excludes auxiliary port 2).
+        "0x1022" => name.starts_with("smbus piix4 adapter port 0"),
         // Intel ICH/PCH SMBus controller (i2c-i801).
         "0x8086" => name.starts_with("smbus i801 adapter"),
         _ => false,
@@ -257,7 +254,7 @@ pub(crate) fn discover_dimm_buses_in(
         let Ok(name) = normalized_sysfs_value(&adapter_path.join("name")) else {
             continue;
         };
-        let Some((vendor, device)) =
+        let Some((vendor, _device)) =
             pci_identity(&adapter_path).map_err(|source| SmbusError::AdapterInspect {
                 path: adapter_path.clone(),
                 source,
@@ -266,7 +263,7 @@ pub(crate) fn discover_dimm_buses_in(
             continue;
         };
 
-        if is_supported_dimm_smbus_adapter(&name, &vendor, &device) {
+        if is_supported_dimm_smbus_adapter(&name, &vendor) {
             matches.push((bus_num, dev_root.join(file_name), name));
         }
     }

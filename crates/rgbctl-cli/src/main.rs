@@ -11,14 +11,6 @@ use std::process::ExitCode;
 
 const EXIT_TEMPFAIL: u8 = 75;
 
-fn format_modes(modes: &[rgbctl::ModeInfo]) -> String {
-    modes
-        .iter()
-        .map(|mode| mode.name)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 fn list() -> Result<(), rgbctl::Error> {
     let registry = DeviceRegistry::discover()?;
     let summaries = registry.summaries();
@@ -33,7 +25,7 @@ fn list() -> Result<(), rgbctl::Error> {
             device.device_type,
             device.name,
             device.location,
-            format_modes(device.supported_modes)
+            device.supported_modes.join(", ")
         );
     }
     Ok(())

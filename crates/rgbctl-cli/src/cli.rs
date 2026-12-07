@@ -102,10 +102,10 @@ impl FromStr for TargetMode {
     type Err = ParseTargetModeError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let Some((target, mode)) = value.split_once(':') else {
+        let Some((target, mode)) = value.rsplit_once(':') else {
             return Err(ParseTargetModeError::Format);
         };
-        if target.is_empty() || mode.is_empty() || mode.contains(':') {
+        if target.is_empty() || mode.is_empty() {
             return Err(ParseTargetModeError::Format);
         }
         Ok(Self::new(
@@ -142,9 +142,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["probe", "dram/0"]).unwrap(),
+            parse(&["probe", "dram/1"]).unwrap(),
             Some(Command::Probe {
-                target: DeviceSelector::Id("dram/0".to_owned()),
+                target: DeviceSelector::Id("dram/1".to_owned()),
             })
         );
         assert_eq!(
@@ -168,9 +168,15 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["apply", "dram/0:rainbow"]).unwrap(),
+            parse(&["apply", "dram/1:rainbow"]).unwrap(),
             Some(Command::Apply {
-                instance: TargetMode::new(DeviceSelector::Id("dram/0".to_owned()), "rainbow"),
+                instance: TargetMode::new(DeviceSelector::Id("dram/1".to_owned()), "rainbow"),
+            })
+        );
+        assert_eq!(
+            parse(&["apply", "gpu/0000:01:00.0:off"]).unwrap(),
+            Some(Command::Apply {
+                instance: TargetMode::new(DeviceSelector::Id("gpu/0000:01:00.0".to_owned()), "off"),
             })
         );
     }
@@ -203,11 +209,15 @@ mod tests {
         assert!(parse(&["apply", "dram-off"]).is_err());
         assert!(parse(&["apply", "dram:off:extra"]).is_err());
 
-        for value in ["dram", ":off", "dram:", "dram:off:extra"] {
+        for value in ["dram", ":off", "dram:"] {
             assert_eq!(
                 value.parse::<TargetMode>(),
                 Err(ParseTargetModeError::Format)
             );
         }
+        assert!(matches!(
+            "dram:off:extra".parse::<TargetMode>(),
+            Err(ParseTargetModeError::Target(_))
+        ));
     }
 }

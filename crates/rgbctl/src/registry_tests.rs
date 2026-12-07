@@ -1,6 +1,6 @@
 use super::{DeviceRegistry, DeviceSelector, ParseDeviceSelectorError};
-use crate::device::{Device, DeviceType, ModeInfo};
-use crate::error::{BoxError, ErrorKind};
+use crate::device::{Device, DeviceType};
+use crate::error::BoxError;
 use std::cell::RefCell;
 use std::rc::Rc;
 use thiserror::Error;
@@ -71,17 +71,8 @@ impl Device for FakeDevice {
         self.location
     }
 
-    fn supported_modes(&self) -> &'static [ModeInfo] {
-        &[
-            ModeInfo {
-                name: "off",
-                description: "Off",
-            },
-            ModeInfo {
-                name: "pulse",
-                description: "Pulse",
-            },
-        ]
+    fn supported_modes(&self) -> &'static [&'static str] {
+        &["off", "pulse"]
     }
 
     fn apply_mode(&mut self, _mode: Self::Mode) -> Result<(), BoxError> {
@@ -116,11 +107,8 @@ impl Device for OffOnlyDevice {
         self.location
     }
 
-    fn supported_modes(&self) -> &'static [ModeInfo] {
-        &[ModeInfo {
-            name: "off",
-            description: "Off",
-        }]
+    fn supported_modes(&self) -> &'static [&'static str] {
+        &["off"]
     }
 
     fn apply_mode(&mut self, _mode: Self::Mode) -> Result<(), BoxError> {
@@ -138,21 +126,17 @@ fn parses_type_instance_and_all_selectors() {
         Ok(DeviceSelector::Id("dram/1".to_owned()))
     );
     assert_eq!(
-        "dram/3".parse(),
-        Ok(DeviceSelector::Id("dram/3".to_owned()))
+        "gpu/0000:01:00.0".parse(),
+        Ok(DeviceSelector::Id("gpu/0000:01:00.0".to_owned()))
     );
 }
 
 #[test]
-fn rejects_invalid_or_colon_selectors() {
+fn rejects_invalid_selectors() {
     assert_eq!(
         "".parse::<DeviceSelector>(),
         Err(ParseDeviceSelectorError::Empty)
     );
-    assert!(matches!(
-        "dram:1".parse::<DeviceSelector>(),
-        Err(ParseDeviceSelectorError::ContainsColon(_))
-    ));
     assert!(matches!(
         "unknown".parse::<DeviceSelector>(),
         Err(ParseDeviceSelectorError::Invalid(_))
@@ -185,7 +169,7 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
         }),
         Box::new(FakeDevice {
             device_type: DeviceType::Gpu,
-            id_suffix: "0",
+            id_suffix: "0000:01:00.0",
             location: "pci-0",
             applied: Rc::clone(&applied),
         }),
@@ -194,7 +178,7 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
     let summaries = registry.summaries();
     assert_eq!(summaries[0].id, "dram/1");
     assert_eq!(summaries[1].id, "dram/3");
-    assert_eq!(summaries[2].id, "gpu/0");
+    assert_eq!(summaries[2].id, "gpu/0000:01:00.0");
 
     let selected = registry
         .select(&DeviceSelector::Type(DeviceType::Dram))
@@ -221,8 +205,7 @@ fn select_rejects_unmatched_target() {
     let error = registry
         .select(&DeviceSelector::Type(DeviceType::Dram))
         .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::NoMatchingDevices);
-    assert_eq!(error.target(), "dram");
+    assert!(error.to_string().contains("no matching RGB devices found"));
 }
 
 #[test]
@@ -245,8 +228,7 @@ fn mixed_mode_support_rejects_before_writing_earlier_devices() {
     let error = registry
         .apply(&DeviceSelector::Type(DeviceType::Dram), "pulse")
         .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::UnsupportedMode);
-    assert_eq!(error.target(), "dram/3");
+    assert!(error.to_string().contains("unsupported lighting mode"));
     assert!(
         applied.borrow().is_empty(),
         "dram/1 must not be written when dram/3 does not support the mode"

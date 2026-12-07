@@ -42,23 +42,19 @@ fn recognizes_amd_piix4_port0_and_intel_i801_only() {
     assert!(is_supported_dimm_smbus_adapter(
         "smbus piix4 adapter port 0 at 0b00",
         "0x1022",
-        "0x790b",
     ));
     assert!(is_supported_dimm_smbus_adapter(
         "smbus i801 adapter at f040",
         "0x8086",
-        "0x7a23",
     ));
     // Auxiliary port 2 and GPU I2C buses must be excluded.
     assert!(!is_supported_dimm_smbus_adapter(
         "smbus piix4 adapter port 2 at 0b00",
         "0x1022",
-        "0x790b",
     ));
     assert!(!is_supported_dimm_smbus_adapter(
         "nvidia i2c adapter 0 at 1:00.0",
         "0x10de",
-        "0x2684",
     ));
 }
 

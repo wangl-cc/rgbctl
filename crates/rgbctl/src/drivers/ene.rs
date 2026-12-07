@@ -3,16 +3,17 @@
 //! Derived from OpenRGB's `ENESMBusController` and `DetectENESMBusControllers`
 //! (commit `7b1817a0b8f4c775872da178d431266484a4d582`).
 //!
-//! Detection and safety invariants enforced by this driver:
-//! - Never probes SPD EEPROM addresses (`0x50..=0x57`) or ENE remapping (`0x77`).
+//! Detection and safety boundaries:
+//! - Never probes SPD EEPROM addresses (`0x50..=0x57`) or performs ENE `0x77`
+//!   address remapping.
 //! - Never writes persistent controller save registers (`0x80F8`, `0x80F9`).
-//! - During detection, every candidate address must pass the 16-byte ENE
-//!   signature (`0xA0..=0xAF`) and must not carry the NUL-terminated `"Micron\0"`
-//!   incompatible firmware marker at `0x1030` before an [`EneDramDevice`] is
-//!   constructed.
+//! - Performs pure read-only verification of the 16-byte ENE signature
+//!   (`0xA0..=0xAF`) before issuing the indirect register-select write
+//!   (`0x00`) needed to read the `"Micron\0"` firmware exclusion marker at
+//!   `0x1030`.
 
 use crate::bus::smbus::{SmbusBus, SmbusError, SmbusIo};
-use crate::device::{Device, DeviceType, DynDevice, ModeInfo};
+use crate::device::{Device, DeviceType, DynDevice};
 use crate::error::BoxError;
 use std::fmt;
 use std::str::FromStr;
@@ -104,16 +105,7 @@ impl FromStr for EneMode {
     }
 }
 
-const SUPPORTED_MODES: &[ModeInfo] = &[
-    ModeInfo {
-        name: "off",
-        description: "Disable DRAM lighting",
-    },
-    ModeInfo {
-        name: "rainbow",
-        description: "Built-in rainbow wave",
-    },
-];
+const SUPPORTED_MODES: &[&str] = &["off", "rainbow"];
 
 #[derive(Debug, Error)]
 pub(crate) enum EneError {
@@ -207,7 +199,7 @@ impl<T: SmbusIo> Device for EneDramDevice<T> {
         &self.location
     }
 
-    fn supported_modes(&self) -> &'static [ModeInfo] {
+    fn supported_modes(&self) -> &'static [&'static str] {
         SUPPORTED_MODES
     }
 

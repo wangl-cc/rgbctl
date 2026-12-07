@@ -32,11 +32,3 @@ fn unsupported_target_exits_two_before_hardware_access() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported device target"));
 }
-
-#[test]
-fn instance_target_with_colon_exits_two_before_hardware_access() {
-    let output = rgbctl(&["probe", "dram:0"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("must not contain ':'"));
-}

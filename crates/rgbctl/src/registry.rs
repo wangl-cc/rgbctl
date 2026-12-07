@@ -1,16 +1,15 @@
 //! Device discovery, target selection, and coordinated mode application.
 
 use crate::bus::smbus::SmbusBus;
-use crate::device::{DeviceType, DynApplyError, DynDevice, ModeInfo};
+use crate::device::{DeviceType, DynDevice};
 use crate::drivers::ene;
-use crate::error::{Error, ErrorKind, RetryDisposition};
-use std::collections::HashMap;
+use crate::error::{Error, RetryDisposition};
 use std::fmt;
 use std::str::FromStr;
 use thiserror::Error;
 
 /// Target selector matching either all devices of a [`DeviceType`] (e.g. `"dram"`),
-/// a single instance ID (e.g. `"dram/1"`), or `"all"`.
+/// a single instance ID (e.g. `"dram/1"` or `"gpu/0000:01:00.0"`), or `"all"`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeviceSelector {
     /// Select every discovered device.
@@ -47,9 +46,6 @@ pub enum ParseDeviceSelectorError {
     /// The selector was empty.
     #[error("device target cannot be empty")]
     Empty,
-    /// The selector contains `:` which conflicts with `TARGET:MODE` syntax.
-    #[error("device target {0:?} must not contain ':' (use '/' for instance IDs, e.g. dram/1)")]
-    ContainsColon(String),
     /// The selector did not match a known device type or `TYPE/SUFFIX` instance ID.
     #[error(
         "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram/1)"
@@ -63,9 +59,6 @@ impl FromStr for DeviceSelector {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value.is_empty() {
             return Err(ParseDeviceSelectorError::Empty);
-        }
-        if value.contains(':') {
-            return Err(ParseDeviceSelectorError::ContainsColon(value.to_owned()));
         }
         if value == "all" {
             return Ok(Self::All);
@@ -93,8 +86,8 @@ pub struct DeviceSummary {
     pub name: String,
     /// Transport location string.
     pub location: String,
-    /// Modes supported by this device.
-    pub supported_modes: &'static [ModeInfo],
+    /// Canonical mode names supported by this device.
+    pub supported_modes: &'static [&'static str],
 }
 
 #[derive(Debug, Error)]
@@ -129,15 +122,18 @@ impl DeviceRegistry {
     /// Discovers and verifies all supported RGB devices across safe system buses.
     pub fn discover() -> Result<Self, Error> {
         let buses = SmbusBus::discover_dimm_buses().map_err(|source| {
-            Error::new("smbus", ErrorKind::Bus, source.retry_disposition(), source)
+            Error::new(
+                "smbus: bus discovery failed",
+                source.retry_disposition(),
+                source,
+            )
         })?;
 
         let mut devices = Vec::new();
         for bus in &buses {
             let mut found = ene::detect_on_bus(bus).map_err(|source| {
                 Error::new(
-                    bus.path().display().to_string(),
-                    ErrorKind::Bus,
+                    format!("{}: bus access failed", bus.path().display()),
                     source.retry_disposition(),
                     source,
                 )
@@ -149,19 +145,11 @@ impl DeviceRegistry {
     }
 
     pub(crate) fn from_devices(devices: Vec<Box<dyn DynDevice>>) -> Self {
-        let mut seen: HashMap<String, usize> = HashMap::new();
         let entries = devices
             .into_iter()
-            .map(|device| {
-                let base_id = format!("{}/{}", device.device_type(), device.id_suffix());
-                let count = seen.entry(base_id.clone()).or_insert(0);
-                let id = if *count == 0 {
-                    base_id
-                } else {
-                    format!("{base_id}#{count}")
-                };
-                *count += 1;
-                DeviceEntry { id, device }
+            .map(|device| DeviceEntry {
+                id: format!("{}/{}", device.device_type(), device.id_suffix()),
+                device,
             })
             .collect();
         Self { entries }
@@ -183,8 +171,7 @@ impl DeviceRegistry {
 
         if indices.is_empty() {
             return Err(Error::new(
-                selector.to_string(),
-                ErrorKind::NoMatchingDevices,
+                format!("{selector}: no matching RGB devices found"),
                 RetryDisposition::Never,
                 NoMatchingDevicesError {
                     selector: selector.to_string(),
@@ -213,13 +200,12 @@ impl DeviceRegistry {
     ) -> Result<Vec<DeviceSummary>, Error> {
         let indices = self.matching_indices(selector)?;
 
-        // Ensure every matched target supports the requested mode before writing any device.
+        // Ensure every matched target accepts the mode before writing any device.
         for &index in &indices {
             let entry = &self.entries[index];
             entry.device.validate_mode(mode).map_err(|source| {
                 Error::from_boxed(
-                    entry.id.as_str(),
-                    ErrorKind::UnsupportedMode,
+                    format!("{}: unsupported lighting mode", entry.id),
                     RetryDisposition::Never,
                     source,
                 )
@@ -229,19 +215,12 @@ impl DeviceRegistry {
         let mut applied = Vec::with_capacity(indices.len());
         for index in indices {
             let entry = &mut self.entries[index];
-            entry.device.apply_mode_str(mode).map_err(|err| match err {
-                DynApplyError::ParseMode(source) => Error::from_boxed(
-                    entry.id.as_str(),
-                    ErrorKind::UnsupportedMode,
+            entry.device.apply_mode_str(mode).map_err(|source| {
+                Error::from_boxed(
+                    format!("{}: mode application failed", entry.id),
                     RetryDisposition::Never,
                     source,
-                ),
-                DynApplyError::Apply(source) => Error::from_boxed(
-                    entry.id.as_str(),
-                    ErrorKind::Apply,
-                    RetryDisposition::Never,
-                    source,
-                ),
+                )
             })?;
             applied.push(entry.summary());
         }

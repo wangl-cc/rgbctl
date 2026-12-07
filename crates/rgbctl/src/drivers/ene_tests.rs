@@ -177,6 +177,23 @@ fn firmware_read(address: u16, register: u16) -> [Operation; 2] {
     ]
 }
 
+fn register_write_ops(address: u16, writes: &[(u16, u8)]) -> Vec<Operation> {
+    let mut ops = Vec::new();
+    for &(register, value) in writes {
+        ops.push(Operation::WriteWord {
+            address,
+            register: ENE_COMMAND_REGISTER,
+            value: register.swap_bytes(),
+        });
+        ops.push(Operation::WriteByte {
+            address,
+            register: ENE_COMMAND_VALUE,
+            value,
+        });
+    }
+    ops
+}
+
 #[test]
 fn candidate_addresses_exclude_spd_and_remapping_addresses() {
     for &address in CANDIDATE_ADDRESSES {
@@ -186,62 +203,50 @@ fn candidate_addresses_exclude_spd_and_remapping_addresses() {
 }
 
 #[test]
-fn modes_only_use_allowlisted_rgb_registers() {
-    for mode in [EneMode::Off, EneMode::Rainbow] {
-        for &(register, _) in mode.writes() {
-            assert!(matches!(register, 0x8020..=0x8023 | 0x80A0));
-            assert!(!matches!(register, 0x80F8 | 0x80F9));
-        }
-    }
-}
-
-#[test]
-fn off_disables_direct_mode_after_applying_off() {
-    assert_eq!(
-        EneMode::Off.writes(),
-        [
-            (ENE_REGISTER_MODE, 0x00),
-            (ENE_REGISTER_APPLY, 0x01),
-            (ENE_REGISTER_DIRECT, 0x00),
-            (ENE_REGISTER_APPLY, 0x01),
-        ]
-    );
-}
-
-#[test]
-fn rainbow_uses_the_allowlisted_transaction_order() {
-    let state = Rc::new(RefCell::new(MockBusState::default()));
-    let mut device = mock_device(0x71, Rc::clone(&state));
-
-    device.apply_mode(EneMode::Rainbow).unwrap();
-
-    let mut expected = Vec::new();
-    for (register, value) in [
-        (ENE_REGISTER_MODE, 0x05),
-        (ENE_REGISTER_SPEED, 0x02),
-        (ENE_REGISTER_DIRECTION, 0x00),
-        (ENE_REGISTER_APPLY, 0x01),
-        (ENE_REGISTER_DIRECT, 0x00),
-        (ENE_REGISTER_APPLY, 0x01),
+fn off_and_rainbow_issue_expected_volatile_register_sequences() {
+    for (mode, expected_writes) in [
+        (
+            EneMode::Off,
+            &[
+                (ENE_REGISTER_MODE, 0x00),
+                (ENE_REGISTER_APPLY, 0x01),
+                (ENE_REGISTER_DIRECT, 0x00),
+                (ENE_REGISTER_APPLY, 0x01),
+            ][..],
+        ),
+        (
+            EneMode::Rainbow,
+            &[
+                (ENE_REGISTER_MODE, 0x05),
+                (ENE_REGISTER_SPEED, 0x02),
+                (ENE_REGISTER_DIRECTION, 0x00),
+                (ENE_REGISTER_APPLY, 0x01),
+                (ENE_REGISTER_DIRECT, 0x00),
+                (ENE_REGISTER_APPLY, 0x01),
+            ][..],
+        ),
     ] {
-        expected.push(Operation::WriteWord {
-            address: 0x71,
-            register: ENE_COMMAND_REGISTER,
-            value: register.swap_bytes(),
-        });
-        expected.push(Operation::WriteByte {
-            address: 0x71,
-            register: ENE_COMMAND_VALUE,
-            value,
-        });
+        let state = Rc::new(RefCell::new(MockBusState::default()));
+        let mut device = mock_device(0x71, Rc::clone(&state));
+        device.apply_mode(mode).unwrap();
+
+        let operations = &state.borrow().operations;
+        assert_eq!(*operations, register_write_ops(0x71, expected_writes));
+        // Ensure no persistent NVM save register (0x80F8 / 0x80F9) is ever selected.
+        assert!(!operations.iter().any(|op| {
+            matches!(
+                op,
+                Operation::WriteWord { value, .. }
+                    if value.swap_bytes() == 0x80F8 || value.swap_bytes() == 0x80F9
+            )
+        }));
     }
-    assert_eq!(state.borrow().operations, expected);
 }
 
 #[test]
-fn signature_mismatch_skips_device_during_detection_without_writes() {
+fn signature_mismatch_skips_device_before_any_indirect_register_write() {
     let state = Rc::new(RefCell::new(MockBusState {
-        populated_addresses: Some(vec![0x71, 0x73]),
+        populated_addresses: Some(vec![0x73]),
         signature_override: Some((0x73, 0xA4, 0xFF)),
         ..MockBusState::default()
     }));
@@ -254,19 +259,19 @@ fn signature_mismatch_skips_device_during_detection_without_writes() {
     })
     .unwrap();
 
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].id_suffix(), "1");
+    assert!(devices.is_empty());
     assert!(
         state
             .borrow()
             .operations
             .iter()
-            .all(|operation| !matches!(operation, Operation::WriteByte { .. }))
+            .all(|operation| matches!(operation, Operation::Read { .. })),
+        "failed signature check must never emit WriteWord or WriteByte"
     );
 }
 
 #[test]
-fn micron_firmware_is_rejected_during_detection_without_writes() {
+fn micron_firmware_is_rejected_during_detection_without_state_writes() {
     let mut firmware_bytes = HashMap::new();
     firmware_bytes.insert(0x73, MICRON_FIRMWARE_MARKER.to_vec());
     let state = Rc::new(RefCell::new(MockBusState {
@@ -321,7 +326,7 @@ fn micron_prefix_without_nul_is_accepted_by_detector() {
 }
 
 #[test]
-fn firmware_read_failure_rejects_candidate_without_writes() {
+fn firmware_read_failure_rejects_candidate_without_state_writes() {
     let failed_operation = Operation::Read {
         address: 0x71,
         register: ENE_COMMAND_READ,
