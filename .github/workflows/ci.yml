@@ -22,13 +22,16 @@ jobs:
         run: cargo +stable clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Run tests
         run: cargo +stable test --locked --workspace --all-features
+      - name: Check documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +stable doc --locked --workspace --no-deps
       - name: Verify systemd unit
         run: |
           cargo +stable build --locked
           sudo install -Dm755 target/debug/rgbctl /usr/bin/rgbctl
-          instance=$(systemd-escape --template=rgbctl@.service 'dram:off')
-          test "$instance" = 'rgbctl@dram:off.service'
-          systemd-analyze verify --man=no "systemd/rgbctl@.service:$instance"
+          systemd-analyze verify --man=no "systemd/rgbctl@.service:rgbctl@dram:off.service"
+          systemd-analyze verify --man=no "systemd/rgbctl@.service:rgbctl@dram-1:off.service"
       - name: Verify RPM and DEB packaging
         run: |
           sudo apt-get update

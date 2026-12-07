@@ -91,10 +91,6 @@ impl MockSmbus {
 impl SmbusIo for MockSmbus {
     type Error = MockError;
 
-    fn is_no_ack(error: &Self::Error) -> bool {
-        matches!(error, MockError::NoAck)
-    }
-
     fn read_byte_data(&mut self, register: u8) -> Result<u8, Self::Error> {
         self.record(Operation::Read {
             address: self.address,

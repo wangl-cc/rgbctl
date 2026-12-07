@@ -7,9 +7,9 @@
 ```bash
 sudo rgbctl list              # List discovered devices and supported modes
 sudo rgbctl probe dram        # Match verified devices without changing lighting
-sudo rgbctl probe dram/1      # Match a single physical DIMM slot
+sudo rgbctl probe dram-1      # Match a single physical DIMM slot
 sudo rgbctl set dram off      # Turn off all DRAM lighting
-sudo rgbctl set dram/1 rainbow
+sudo rgbctl set dram-1 rainbow
 sudo rgbctl apply dram:off    # Apply TARGET:MODE (used by systemd)
 ```
 

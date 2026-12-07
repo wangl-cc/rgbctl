@@ -9,14 +9,14 @@ use std::str::FromStr;
 use thiserror::Error;
 
 /// Target selector matching either all devices of a [`DeviceType`] (e.g. `"dram"`),
-/// a single instance ID (e.g. `"dram/1"` or `"gpu/0000:01:00.0"`), or `"all"`.
+/// a single instance ID (e.g. `"dram-1"`), or `"all"`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeviceSelector {
     /// Select every discovered device.
     All,
     /// Select every discovered device of a given [`DeviceType`].
     Type(DeviceType),
-    /// Select one specific discovered device by instance ID (e.g. `"dram/1"`).
+    /// Select one specific discovered device by instance ID (e.g. `"dram-1"`).
     Id(String),
 }
 
@@ -46,9 +46,9 @@ pub enum ParseDeviceSelectorError {
     /// The selector was empty.
     #[error("device target cannot be empty")]
     Empty,
-    /// The selector did not match a known device type or `TYPE/SUFFIX` instance ID.
+    /// The selector did not match a known device type or `TYPE-SUFFIX` instance ID.
     #[error(
-        "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram/1)"
+        "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram-1)"
     )]
     Invalid(String),
 }
@@ -66,7 +66,7 @@ impl FromStr for DeviceSelector {
         if let Ok(device_type) = value.parse::<DeviceType>() {
             return Ok(Self::Type(device_type));
         }
-        if let Some((prefix, suffix)) = value.split_once('/') {
+        if let Some((prefix, suffix)) = value.split_once('-') {
             if prefix.parse::<DeviceType>().is_ok() && !suffix.is_empty() && !suffix.contains('/') {
                 return Ok(Self::Id(value.to_owned()));
             }
@@ -78,7 +78,7 @@ impl FromStr for DeviceSelector {
 /// Immutable metadata snapshot for one discovered and verified RGB device.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceSummary {
-    /// Registry-assigned instance ID derived from device type and hardware slot (e.g. `"dram/1"`).
+    /// Registry-assigned instance ID derived from device type and hardware slot (e.g. `"dram-1"`).
     pub id: String,
     /// Hardware category of the device.
     pub device_type: DeviceType,
@@ -148,7 +148,7 @@ impl DeviceRegistry {
         let entries = devices
             .into_iter()
             .map(|device| DeviceEntry {
-                id: format!("{}/{}", device.device_type(), device.id_suffix()),
+                id: format!("{}-{}", device.device_type(), device.id_suffix()),
                 device,
             })
             .collect();

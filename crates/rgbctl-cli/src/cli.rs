@@ -82,7 +82,7 @@ impl fmt::Display for ParseTargetModeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Format => {
-                formatter.write_str("expected TARGET:MODE, for example dram:off or dram/0:rainbow")
+                formatter.write_str("expected TARGET:MODE, for example dram:off or dram-0:rainbow")
             }
             Self::Target(error) => error.fmt(formatter),
         }
@@ -142,9 +142,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["probe", "dram/1"]).unwrap(),
+            parse(&["probe", "dram-1"]).unwrap(),
             Some(Command::Probe {
-                target: DeviceSelector::Id("dram/1".to_owned()),
+                target: DeviceSelector::Id("dram-1".to_owned()),
             })
         );
         assert_eq!(
@@ -155,9 +155,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["set", "dram/1", "rainbow"]).unwrap(),
+            parse(&["set", "dram-1", "rainbow"]).unwrap(),
             Some(Command::Set {
-                target: DeviceSelector::Id("dram/1".to_owned()),
+                target: DeviceSelector::Id("dram-1".to_owned()),
                 mode: "rainbow".to_owned(),
             })
         );
@@ -168,15 +168,18 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&["apply", "dram/1:rainbow"]).unwrap(),
+            parse(&["apply", "dram-1:rainbow"]).unwrap(),
             Some(Command::Apply {
-                instance: TargetMode::new(DeviceSelector::Id("dram/1".to_owned()), "rainbow"),
+                instance: TargetMode::new(DeviceSelector::Id("dram-1".to_owned()), "rainbow"),
             })
         );
         assert_eq!(
-            parse(&["apply", "gpu/0000:01:00.0:off"]).unwrap(),
+            parse(&["apply", "dram-0000:01:00.0:off"]).unwrap(),
             Some(Command::Apply {
-                instance: TargetMode::new(DeviceSelector::Id("gpu/0000:01:00.0".to_owned()), "off"),
+                instance: TargetMode::new(
+                    DeviceSelector::Id("dram-0000:01:00.0".to_owned()),
+                    "off"
+                ),
             })
         );
     }

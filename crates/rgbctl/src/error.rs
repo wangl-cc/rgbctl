@@ -62,13 +62,13 @@ mod tests {
     #[test]
     fn preserves_context_retry_policy_and_source_chain() {
         let error = Error::new(
-            "dram/1: bus access failed",
+            "dram-1: bus access failed",
             RetryDisposition::AfterDelay,
             io::Error::other("injected failure"),
         );
 
         assert_eq!(error.retry_disposition(), RetryDisposition::AfterDelay);
-        assert_eq!(error.to_string(), "dram/1: bus access failed");
+        assert_eq!(error.to_string(), "dram-1: bus access failed");
         assert_eq!(error.source().unwrap().to_string(), "injected failure");
     }
 }

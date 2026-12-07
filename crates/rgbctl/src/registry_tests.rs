@@ -122,12 +122,16 @@ fn parses_type_instance_and_all_selectors() {
     assert_eq!("all".parse(), Ok(DeviceSelector::All));
     assert_eq!("dram".parse(), Ok(DeviceSelector::Type(DeviceType::Dram)));
     assert_eq!(
-        "dram/1".parse(),
-        Ok(DeviceSelector::Id("dram/1".to_owned()))
+        "dram-1".parse(),
+        Ok(DeviceSelector::Id("dram-1".to_owned()))
     );
     assert_eq!(
-        "gpu/0000:01:00.0".parse(),
-        Ok(DeviceSelector::Id("gpu/0000:01:00.0".to_owned()))
+        "dram-0000:01:00.0".parse(),
+        Ok(DeviceSelector::Id("dram-0000:01:00.0".to_owned()))
+    );
+    assert_eq!(
+        "dram-1-4.2".parse(),
+        Ok(DeviceSelector::Id("dram-1-4.2".to_owned()))
     );
 }
 
@@ -142,11 +146,11 @@ fn rejects_invalid_selectors() {
         Err(ParseDeviceSelectorError::Invalid(_))
     ));
     assert!(matches!(
-        "dram/".parse::<DeviceSelector>(),
+        "dram-".parse::<DeviceSelector>(),
         Err(ParseDeviceSelectorError::Invalid(_))
     ));
     assert!(matches!(
-        "dram/1/2".parse::<DeviceSelector>(),
+        "dram/1".parse::<DeviceSelector>(),
         Err(ParseDeviceSelectorError::Invalid(_))
     ));
 }
@@ -167,18 +171,11 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
             location: "0x73",
             applied: Rc::clone(&applied),
         }),
-        Box::new(FakeDevice {
-            device_type: DeviceType::Gpu,
-            id_suffix: "0000:01:00.0",
-            location: "pci-0",
-            applied: Rc::clone(&applied),
-        }),
     ]);
 
     let summaries = registry.summaries();
-    assert_eq!(summaries[0].id, "dram/1");
-    assert_eq!(summaries[1].id, "dram/3");
-    assert_eq!(summaries[2].id, "gpu/0000:01:00.0");
+    assert_eq!(summaries[0].id, "dram-1");
+    assert_eq!(summaries[1].id, "dram-3");
 
     let selected = registry
         .select(&DeviceSelector::Type(DeviceType::Dram))
@@ -186,7 +183,7 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
     assert_eq!(selected.len(), 2);
 
     let one = registry
-        .apply(&DeviceSelector::Id("dram/3".to_owned()), "off")
+        .apply(&DeviceSelector::Id("dram-3".to_owned()), "off")
         .unwrap();
     assert_eq!(one.len(), 1);
     assert_eq!(*applied.borrow(), vec!["0x73"]);
@@ -231,6 +228,6 @@ fn mixed_mode_support_rejects_before_writing_earlier_devices() {
     assert!(error.to_string().contains("unsupported lighting mode"));
     assert!(
         applied.borrow().is_empty(),
-        "dram/1 must not be written when dram/3 does not support the mode"
+        "dram-1 must not be written when dram-3 does not support the mode"
     );
 }

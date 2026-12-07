@@ -130,9 +130,6 @@ pub trait SmbusIo {
     /// Transport-specific error type.
     type Error: StdError + Send + Sync + 'static;
 
-    /// Returns `true` when an error simply indicates no device ACKed at this address.
-    fn is_no_ack(error: &Self::Error) -> bool;
-
     /// SMBus `read_byte_data(register)`.
     fn read_byte_data(&mut self, register: u8) -> Result<u8, Self::Error>;
     /// SMBus `write_word_data(register, value)`.
@@ -149,18 +146,6 @@ pub struct LinuxSmbusTarget {
 
 impl SmbusIo for LinuxSmbusTarget {
     type Error = LinuxI2CError;
-
-    fn is_no_ack(error: &Self::Error) -> bool {
-        match error {
-            LinuxI2CError::Errno(errno) => {
-                matches!(*errno, code if code == Errno::ENXIO as i32 || code == Errno::EREMOTEIO as i32)
-            }
-            LinuxI2CError::Io(io_err) => matches!(
-                io_err.raw_os_error(),
-                Some(code) if code == Errno::ENXIO as i32 || code == Errno::EREMOTEIO as i32
-            ),
-        }
-    }
 
     fn read_byte_data(&mut self, register: u8) -> Result<u8, Self::Error> {
         self.device.smbus_read_byte_data(register)
@@ -213,6 +198,10 @@ impl SmbusBus {
     }
 }
 
+fn is_candidate_dimm_smbus_name(name: &str) -> bool {
+    name.starts_with("smbus piix4 adapter port 0") || name.starts_with("smbus i801 adapter")
+}
+
 fn is_supported_dimm_smbus_adapter(name: &str, pci_vendor: &str) -> bool {
     match pci_vendor {
         // AMD FCH / PIIX4 primary DIMM SMBus port (excludes auxiliary port 2).
@@ -254,6 +243,9 @@ pub(crate) fn discover_dimm_buses_in(
         let Ok(name) = normalized_sysfs_value(&adapter_path.join("name")) else {
             continue;
         };
+        if !is_candidate_dimm_smbus_name(&name) {
+            continue;
+        }
         let Some((vendor, _device)) =
             pci_identity(&adapter_path).map_err(|source| SmbusError::AdapterInspect {
                 path: adapter_path.clone(),

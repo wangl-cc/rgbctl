@@ -17,22 +17,14 @@ use thiserror::Error;
 pub enum DeviceType {
     /// RGB DRAM module controller.
     Dram,
-    /// Motherboard / chipset RGB controller.
-    Motherboard,
-    /// Graphics card RGB controller.
-    Gpu,
-    /// External or internal LED strip / hub controller.
-    LedStrip,
 }
 
 impl DeviceType {
-    /// Returns the canonical lowercase CLI prefix for this device type.
+    /// Returns the canonical lowercase `snake_case` CLI prefix for this device type
+    /// (without `-`, so `TYPE-SUFFIX` instance IDs split unambiguously on the first `-`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Dram => "dram",
-            Self::Motherboard => "motherboard",
-            Self::Gpu => "gpu",
-            Self::LedStrip => "led-strip",
         }
     }
 }
@@ -54,9 +46,6 @@ impl FromStr for DeviceType {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "dram" => Ok(Self::Dram),
-            "motherboard" => Ok(Self::Motherboard),
-            "gpu" => Ok(Self::Gpu),
-            "led-strip" => Ok(Self::LedStrip),
             _ => Err(ParseDeviceTypeError(value.to_owned())),
         }
     }
@@ -74,7 +63,7 @@ pub trait Device {
 
     /// Stable, hardware-derived suffix (such as DIMM slot index `"1"` / `"3"`
     /// or PCI BDF `"0000:01:00.0"`) combined with [`DeviceType`] to form the
-    /// instance ID (e.g. `"dram/1"`).
+    /// instance ID (e.g. `"dram-1"`).
     fn id_suffix(&self) -> String;
 
     /// Human-readable device name (e.g. `"ENE DRAM SMBus Controller"`).

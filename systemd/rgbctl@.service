@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply RGB mode %I after boot
+Description=Apply RGB mode %i after boot
 Documentation=https://github.com/wangl-cc/rgbctl
 Wants=modprobe@i2c-dev.service
 After=modprobe@i2c-dev.service
@@ -8,7 +8,7 @@ StartLimitBurst=10
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/rgbctl apply %I
+ExecStart=/usr/bin/rgbctl apply %i
 Restart=no
 RestartForceExitStatus=75
 RestartSec=2s

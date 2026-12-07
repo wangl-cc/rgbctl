@@ -8,7 +8,7 @@ The Nix package installs `rgbctl@.service` automatically. On NixOS, import [the 
 
 ## Usage
 
-Enable a `TARGET:MODE` instance (`dram`, `dram/1`, or `all`):
+Enable a `TARGET:MODE` instance (`dram`, `dram-1`, or `all`):
 
 ```bash
 sudo systemctl enable --now rgbctl@dram:off.service
