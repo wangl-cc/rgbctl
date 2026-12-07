@@ -12,12 +12,15 @@ crates/
 │       ├── error.rs         # Driver-agnostic Error, ErrorKind, RetryDisposition
 │       ├── device.rs        # DeviceType, ModeInfo, Device trait (associated Mode), DynDevice
 │       ├── registry.rs      # DeviceRegistry, DeviceSelector, coordinated preflight/apply
+│       ├── registry_tests.rs
 │       ├── bus.rs
 │       ├── bus/
-│       │   └── smbus.rs     # Shared SMBus discovery, Rc<BusLock>, and SmbusIo
+│       │   ├── smbus.rs     # Shared SMBus discovery, Rc<BusLock>, and SmbusIo
+│       │   └── smbus_tests.rs
 │       ├── drivers.rs
 │       └── drivers/
-│           └── ene.rs       # Per-DIMM EneDramDevice<T> (EneMode) & detector
+│           ├── ene.rs       # Per-DIMM EneDramDevice<T> (EneMode) & detector
+│           └── ene_tests.rs
 └── rgbctl-cli/              # Binary crate (`rgbctl`)
     ├── src/
     │   ├── main.rs          # list / probe / set / apply, error chains, exit codes
