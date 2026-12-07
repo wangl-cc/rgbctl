@@ -1,83 +1,24 @@
 # rgbctl
 
-`rgbctl` is a lightweight, CLI-first, one-shot RGB controller for Linux. Its bus discovery, device model, and protocol safety checks are derived from [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB), constrained to safe buses and strict device verification rather than blind I2C scanning.
-
-## Prerequisites
-
-- Linux with root access (or permissions on the target `/dev/i2c-*` device)
-- Rust 1.85 or newer to build from source
-- Kernel modules for your SMBus controller loaded before running manually (e.g. `sudo modprobe i2c-dev i2c-piix4` on AMD, or `i2c-i801` on Intel)
-
-## Build and install
-
-Build and install the CLI binary from a source checkout:
-
-```bash
-cargo build --release --locked
-sudo install -Dm755 target/release/rgbctl /usr/local/bin/rgbctl
-```
-
-For optional boot-time execution via `systemd` (including NixOS), see [systemd integration](docs/systemd.md).
+`rgbctl` is a lightweight, CLI-first, one-shot RGB controller for Linux. Its bus discovery, device model, and protocol safety checks are derived from [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB), constrained to safe buses and strict verification rather than blind I2C scanning.
 
 ## Usage
 
-List discovered RGB devices, their instance IDs, and the lighting modes each device supports:
-
 ```bash
-sudo rgbctl list
-```
-
-Verify matching devices without changing lighting state:
-
-```bash
-sudo rgbctl probe dram
-sudo rgbctl probe dram/1
-```
-
-Apply a lighting mode to all devices of a type or to a single instance:
-
-```bash
-sudo rgbctl set dram off
+sudo rgbctl list              # List discovered devices and supported modes
+sudo rgbctl probe dram        # Verify matching devices without changing lighting
+sudo rgbctl probe dram/1      # Verify a single physical DIMM slot
+sudo rgbctl set dram off      # Turn off all DRAM lighting
 sudo rgbctl set dram/1 rainbow
-sudo rgbctl set all off
+sudo rgbctl apply dram:off    # Apply TARGET:MODE (used by systemd)
 ```
 
-Apply using the `TARGET:MODE` syntax (primarily used by the `systemd` template unit):
-
-```bash
-sudo rgbctl apply dram:off
-sudo rgbctl apply dram/1:rainbow
-```
-
-`rgbctl` exits immediately after the operation; it does not run as a daemon, monitor devices, or persist lighting state to controller NVM.
-
-### Exit codes
-
-| Code | Meaning |
-| --- | --- |
-| `0` | Success (including `--help` and `--version`) |
-| `2` | Invalid CLI arguments, unknown target selector, or malformed `TARGET:MODE` |
-| `75` | Temporary pre-access failure (`EX_TEMPFAIL`); safe to retry after a delay (SMBus adapter not yet present, `/dev/i2c-*` not yet created, or `flock` busy) |
-| `1` | Non-retryable runtime error (no matching devices, bus/permission error, verification/firmware mismatch, unsupported mode for the target device, or mid-write failure) |
-
-## Safety model
-
-`rgbctl` only opens known DIMM/chipset SMBus host controllers (never GPU DDC or arbitrary I2C buses) and only probes safe candidate addresses. It never scans SPD EEPROMs (`0x50..=0x57`), remaps ENE addresses (`0x77`), or writes persistent save registers.
-
-Hardware protocols are reverse-engineered (via OpenRGB) and not vendor-documented. These checks reduce wrong-target risk but cannot guarantee firmware safety or prove hardware health. See [Development & Architecture](docs/development.md) for details.
+`rgbctl` exits immediately after the operation and does not persist state to controller NVM. Run `rgbctl --help` for exit codes.
 
 ## Documentation
 
-- [systemd integration](docs/systemd.md) — installing `rgbctl@.service`, NixOS module options, enabling/switching boot modes, and troubleshooting
-- [Development & Architecture](docs/development.md) — workspace layout, OpenRGB-aligned design, supported buses/drivers, and adding new devices
-
-## Development
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo test --locked --workspace --all-features
-```
+- [systemd integration](docs/systemd.md) — installing `rgbctl@.service`, NixOS module options, exit code retries, and troubleshooting
+- [Development & Architecture](docs/development.md) — building from source, design, safety invariants, supported buses/drivers, and adding new devices
 
 ## License and acknowledgements
 

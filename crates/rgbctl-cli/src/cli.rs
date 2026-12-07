@@ -7,11 +7,19 @@ use std::fmt;
 use std::io::{self, Write};
 use std::str::FromStr;
 
+const EXIT_CODES_HELP: &str = "\
+Exit codes:
+  0   Success
+  1   Runtime error (no matching devices, verification, unsupported mode, or write failure)
+  2   Invalid CLI arguments or malformed TARGET:MODE
+  75  Temporary pre-access failure (EX_TEMPFAIL; bus/device not ready or lock busy)";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "rgbctl",
     version,
     about = "OpenRGB-derived one-shot RGB controller for Linux",
+    after_help = EXIT_CODES_HELP,
     disable_help_subcommand = true
 )]
 pub(crate) struct Cli {

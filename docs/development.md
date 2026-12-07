@@ -75,4 +75,21 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
 2. **Add bus support (if needed)** in `crates/rgbctl/src/bus/` (for example extending `is_supported_dimm_smbus_adapter` or adding a USB HID bus module).
 3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived preflight checks.
 4. **Register the detector** in `DeviceRegistry::discover()` in `crates/rgbctl/src/registry.rs`.
-5. **Verify** with `cargo test --locked --workspace --all-features`, `sudo rgbctl list`, and `sudo rgbctl probe <target>` before applying any mode.
+5. **Verify** with `sudo rgbctl list` and `sudo rgbctl probe <target>` before applying any mode.
+
+## Build and install
+
+Requires Linux with root (or `/dev/i2c-*` access), Rust 1.85+, and the SMBus kernel modules for your platform loaded (e.g. `sudo modprobe i2c-dev i2c-piix4` on AMD, or `i2c-i801` on Intel):
+
+```bash
+cargo build --release --locked
+sudo install -Dm755 target/release/rgbctl /usr/local/bin/rgbctl
+```
+
+## Checks
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+```

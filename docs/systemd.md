@@ -44,7 +44,12 @@ sudo systemctl enable --now rgbctl@dram:rainbow.service
 
 ## Retry and sandboxing behavior
 
-- **Retries**: `Restart=no` with `RestartForceExitStatus=75` (`RestartSec=2s`, `StartLimitBurst=10` within `60s`). `systemd` retries only temporary pre-access failures (`EX_TEMPFAIL`, exit code `75`), such as the SMBus adapter or `/dev/i2c-*` node not being ready yet or another `rgbctl` process holding the bus lock. Argument errors (`2`), no matching devices, verification failures, unsupported modes, and mid-write failures (`1`) are never retried automatically.
+- **Retries**: `Restart=no` with `RestartForceExitStatus=75` (`RestartSec=2s`, `StartLimitBurst=10` within `60s`). `systemd` retries only temporary pre-access failures (`EX_TEMPFAIL`, exit code `75`), such as the SMBus adapter or `/dev/i2c-*` node not being ready yet or another `rgbctl` process holding the bus lock.
+- **Exit codes**:
+  - `0`: success
+  - `2`: invalid arguments, unknown target selector, or malformed `TARGET:MODE` (not retried)
+  - `75`: temporary pre-access failure (`EX_TEMPFAIL`, retried by `systemd`)
+  - `1`: non-retryable runtime error (no matching devices, verification failure, unsupported mode, or mid-write failure)
 - **Kernel modules**: the unit requests `modprobe@i2c-dev.service` and `modprobe@i2c-piix4.service`. On Intel platforms (`i2c-i801`) or future non-I2C transports, adjust `Wants=`/`After=` and `DeviceAllow=` accordingly.
 - **Device isolation**: `DevicePolicy=closed` with `DeviceAllow=char-i2c rw` restricts device-node access to I2C character devices.
 
