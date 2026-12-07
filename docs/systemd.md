@@ -2,24 +2,14 @@
 
 `systemd/rgbctl@.service` is a hardened `Type=exec` template unit for applying a lighting mode automatically at boot (`Type=exec` is used rather than `Type=oneshot` because `systemd` rejects `RestartForceExitStatus=` on `oneshot` units).
 
-## Install the binary and unit
+## Install unit
 
-Build and install both the CLI binary and the systemd template unit:
+Assuming `rgbctl` is already installed at `/usr/local/bin/rgbctl` (see [Development & Architecture](development.md#build-and-install); update `ExecStart=` if installed elsewhere), install the template unit:
 
 ```bash
-cargo build --release --locked
-sudo install -Dm755 target/release/rgbctl /usr/local/bin/rgbctl
 sudo install -Dm644 systemd/rgbctl@.service /etc/systemd/system/rgbctl@.service
 sudo systemctl daemon-reload
 ```
-
-Verify that hardware detection succeeds before enabling the service:
-
-```bash
-sudo rgbctl probe dram
-```
-
-> Note: `systemd/rgbctl@.service` expects `/usr/local/bin/rgbctl`. If you install the binary to a different path, update `ExecStart=` in the installed unit file (or override it via `systemctl edit`).
 
 ## NixOS
 
@@ -55,11 +45,11 @@ sudo systemctl enable --now rgbctl@dram:rainbow.service
 
 ## Uninstall
 
-Disable any enabled instances before removing the unit and binary:
+Disable any enabled instances before removing the unit:
 
 ```bash
 sudo systemctl disable --now rgbctl@dram:off.service
-sudo rm -f /etc/systemd/system/rgbctl@.service /usr/local/bin/rgbctl
+sudo rm -f /etc/systemd/system/rgbctl@.service
 sudo systemctl daemon-reload
 ```
 
