@@ -13,12 +13,12 @@ crates/
 │       ├── device.rs        # DeviceType, ModeInfo, Device trait (associated Mode), DynDevice
 │       ├── registry.rs      # DeviceRegistry, DeviceSelector, coordinated preflight/apply
 │       ├── registry_tests.rs
-│       ├── bus.rs
 │       ├── bus/
+│       │   ├── mod.rs
 │       │   ├── smbus.rs     # Shared SMBus discovery, Rc<BusLock>, and SmbusIo
 │       │   └── smbus_tests.rs
-│       ├── drivers.rs
 │       └── drivers/
+│           ├── mod.rs
 │           ├── ene.rs       # Per-DIMM EneDramDevice<T> (EneMode) & detector
 │           └── ene_tests.rs
 └── rgbctl-cli/              # Binary crate (`rgbctl`)
