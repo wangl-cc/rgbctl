@@ -36,14 +36,15 @@ assets = [
 
 [package.metadata.deb]
 name = "rgbctl"
+maintainer = "Loong <git@loongw.cc>"
 section = "utils"
 priority = "optional"
 depends = "$auto"
 assets = [
-    ["target/release/rgbctl", "usr/bin/rgbctl", "755"],
-    ["systemd/rgbctl@.service", "lib/systemd/system/rgbctl@.service", "644"],
-    ["README.md", "usr/share/doc/rgbctl/README.md", "644"],
-    ["docs/development.md", "usr/share/doc/rgbctl/docs/development.md", "644"],
-    ["docs/systemd.md", "usr/share/doc/rgbctl/docs/systemd.md", "644"],
-    ["LICENSE", "usr/share/doc/rgbctl/copyright", "644"],
+    ["../../target/release/rgbctl", "usr/bin/rgbctl", "755"],
+    ["../../systemd/rgbctl@.service", "lib/systemd/system/rgbctl@.service", "644"],
+    ["../../README.md", "usr/share/doc/rgbctl/README.md", "644"],
+    ["../../docs/development.md", "usr/share/doc/rgbctl/docs/development.md", "644"],
+    ["../../docs/systemd.md", "usr/share/doc/rgbctl/docs/systemd.md", "644"],
+    ["../../LICENSE", "usr/share/doc/rgbctl/copyright", "644"],
 ]
