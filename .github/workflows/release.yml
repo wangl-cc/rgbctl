@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Build release packages
+        run: |
+          cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
+          cargo +stable install cargo-deb --version 2.11.0 --locked
+          cargo +stable build --release --locked
+          cargo +stable generate-rpm -p crates/rgbctl-cli
+          cargo +stable deb -p rgbctl-cli --no-build
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rpm_file="$(find target/generate-rpm -maxdepth 1 -type f -name '*.rpm' -print -quit)"
+          deb_file="$(find target/debian -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          test -n "$rpm_file" && test -n "$deb_file"
+          gh release create "$GITHUB_REF_NAME" \
+            "$rpm_file" \
+            "$deb_file" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

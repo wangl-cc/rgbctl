@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches: ['**']
+    tags-ignore: ['v*']
   pull_request:
 
 permissions:
@@ -23,10 +25,27 @@ jobs:
       - name: Verify systemd unit
         run: |
           cargo +stable build --locked
-          sudo install -Dm755 target/debug/rgbctl /usr/local/bin/rgbctl
+          sudo install -Dm755 target/debug/rgbctl /usr/bin/rgbctl
           instance=$(systemd-escape --template=rgbctl@.service 'dram:off')
           test "$instance" = 'rgbctl@dram:off.service'
           systemd-analyze verify --man=no "systemd/rgbctl@.service:$instance"
+      - name: Verify RPM and DEB packaging
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes rpm
+          cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
+          cargo +stable install cargo-deb --version 2.11.0 --locked
+          cargo +stable build --release --locked
+          cargo +stable generate-rpm -p crates/rgbctl-cli
+          cargo +stable deb -p rgbctl-cli --no-build
+          rpm_file="$(find target/generate-rpm -maxdepth 1 -type f -name '*.rpm' -print -quit)"
+          deb_file="$(find target/debian -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          test -n "$rpm_file" && test -n "$deb_file"
+          rpm -qlp "$rpm_file" > rpm-files.txt
+          grep -Fxq /usr/bin/rgbctl rpm-files.txt
+          grep -Fxq /usr/lib/systemd/system/rgbctl@.service rpm-files.txt
+          dpkg-deb -c "$deb_file" | grep -Fq './usr/bin/rgbctl'
+          dpkg-deb -c "$deb_file" | grep -Fq './lib/systemd/system/rgbctl@.service'
 
   msrv:
     runs-on: ubuntu-24.04
