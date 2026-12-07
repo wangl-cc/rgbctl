@@ -48,7 +48,7 @@ jobs:
           grep -Fxq /usr/bin/rgbctl rpm-files.txt
           grep -Fxq /usr/lib/systemd/system/rgbctl@.service rpm-files.txt
           dpkg-deb -c "$deb_file" | grep -Fq 'usr/bin/rgbctl'
-          dpkg-deb -c "$deb_file" | grep -Fq 'lib/systemd/system/rgbctl@.service'
+          dpkg-deb -c "$deb_file" | grep -Fq 'usr/lib/systemd/system/rgbctl@.service'
 
   msrv:
     runs-on: ubuntu-24.04
