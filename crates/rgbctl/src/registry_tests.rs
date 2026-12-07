@@ -44,15 +44,10 @@ impl std::str::FromStr for OffOnlyMode {
     }
 }
 
-#[derive(Debug, Error)]
-#[error("injected verify error")]
-struct FakeVerifyError;
-
 struct FakeDevice {
     device_type: DeviceType,
     id_suffix: &'static str,
     location: &'static str,
-    fail_verify: bool,
     applied: Rc<RefCell<Vec<String>>>,
 }
 
@@ -87,14 +82,6 @@ impl Device for FakeDevice {
                 description: "Pulse",
             },
         ]
-    }
-
-    fn verify(&mut self) -> Result<(), BoxError> {
-        if self.fail_verify {
-            Err(Box::new(FakeVerifyError))
-        } else {
-            Ok(())
-        }
     }
 
     fn apply_mode(&mut self, _mode: Self::Mode) -> Result<(), BoxError> {
@@ -134,10 +121,6 @@ impl Device for OffOnlyDevice {
             name: "off",
             description: "Off",
         }]
-    }
-
-    fn verify(&mut self) -> Result<(), BoxError> {
-        Ok(())
     }
 
     fn apply_mode(&mut self, _mode: Self::Mode) -> Result<(), BoxError> {
@@ -192,21 +175,18 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
             device_type: DeviceType::Dram,
             id_suffix: "1",
             location: "0x71",
-            fail_verify: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(FakeDevice {
             device_type: DeviceType::Dram,
             id_suffix: "3",
             location: "0x73",
-            fail_verify: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(FakeDevice {
             device_type: DeviceType::Gpu,
             id_suffix: "0",
             location: "pci-0",
-            fail_verify: false,
             applied: Rc::clone(&applied),
         }),
     ]);
@@ -215,6 +195,11 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
     assert_eq!(summaries[0].id, "dram/1");
     assert_eq!(summaries[1].id, "dram/3");
     assert_eq!(summaries[2].id, "gpu/0");
+
+    let selected = registry
+        .select(&DeviceSelector::Type(DeviceType::Dram))
+        .unwrap();
+    assert_eq!(selected.len(), 2);
 
     let one = registry
         .apply(&DeviceSelector::Id("dram/3".to_owned()), "off")
@@ -231,31 +216,13 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
 }
 
 #[test]
-fn preflight_failure_on_second_device_prevents_all_writes() {
-    let applied = Rc::new(RefCell::new(Vec::new()));
-    let mut registry = DeviceRegistry::from_devices(vec![
-        Box::new(FakeDevice {
-            device_type: DeviceType::Dram,
-            id_suffix: "1",
-            location: "0x71",
-            fail_verify: false,
-            applied: Rc::clone(&applied),
-        }),
-        Box::new(FakeDevice {
-            device_type: DeviceType::Dram,
-            id_suffix: "3",
-            location: "0x73",
-            fail_verify: true,
-            applied: Rc::clone(&applied),
-        }),
-    ]);
-
+fn select_rejects_unmatched_target() {
+    let registry = DeviceRegistry::from_devices(Vec::new());
     let error = registry
-        .apply(&DeviceSelector::Type(DeviceType::Dram), "off")
+        .select(&DeviceSelector::Type(DeviceType::Dram))
         .unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Verification);
-    assert_eq!(error.target(), "dram/3");
-    assert!(applied.borrow().is_empty());
+    assert_eq!(error.kind(), ErrorKind::NoMatchingDevices);
+    assert_eq!(error.target(), "dram");
 }
 
 #[test]
@@ -266,7 +233,6 @@ fn mixed_mode_support_rejects_before_writing_earlier_devices() {
             device_type: DeviceType::Dram,
             id_suffix: "1",
             location: "0x71",
-            fail_verify: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(OffOnlyDevice {

@@ -16,13 +16,13 @@ Engineering principles and invariants for contributing to `rgbctl`.
 ## Module & test layout
 
 - Use `foo/mod.rs` for directory modules and place substantial unit tests in a sibling `*_tests.rs` file (`#[cfg(test)] #[path = "foo_tests.rs"] mod tests;`) instead of creating extra test subdirectories.
-- Every driver must have unit tests using a mocked transport that verify preflight-before-write and failure isolation.
+- Every driver must have unit tests using a mocked transport that verify detector filtering/compatibility checks and write failure isolation.
 
 ## Hardware safety principles
 
-1. **Scoped discovery**: only probe explicitly supported bus controllers and safe address/endpoint ranges; never blindly scan arbitrary buses.
+1. **Scoped discovery & verify-on-detect**: only probe explicitly supported bus controllers and safe address/endpoint ranges, and verify hardware compatibility during detection before constructing a `Device` instance. Never blindly scan arbitrary buses.
 2. **Non-destructive defaults**: avoid non-lighting regions (e.g. SPD/EEPROMs) and persistent NVM save writes unless explicitly required and verified.
-3. **Preflight before write**: validate modes and verify hardware compatibility across **all** targeted devices before issuing any state write.
+3. **Preflight before write**: validate mode support across **all** targeted devices before issuing any state write.
 4. **Conservative retries**: mark only temporary pre-access conditions (missing bus/device node, busy lock) as retryable; verification, mode, and write failures must never be retried automatically.
 
 ## Rust, packaging, & documentation

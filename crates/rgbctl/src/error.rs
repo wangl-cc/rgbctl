@@ -13,8 +13,6 @@ pub enum ErrorKind {
     Bus,
     /// No matching devices were found for the requested selector.
     NoMatchingDevices,
-    /// Hardware verification failed without intentionally changing lighting state.
-    Verification,
     /// The target device does not support or could not parse the requested mode.
     UnsupportedMode,
     /// Applying a mode failed and may have left partial state.
@@ -26,7 +24,6 @@ impl ErrorKind {
         match self {
             Self::Bus => "bus access failed",
             Self::NoMatchingDevices => "no matching RGB devices found",
-            Self::Verification => "device verification failed",
             Self::UnsupportedMode => "unsupported lighting mode",
             Self::Apply => "mode application failed",
         }
@@ -107,16 +104,16 @@ mod tests {
     #[test]
     fn preserves_target_kind_retry_and_source_chain() {
         let error = Error::new(
-            "dram/0",
+            "dram/1",
             ErrorKind::Bus,
             RetryDisposition::AfterDelay,
             io::Error::other("injected failure"),
         );
 
-        assert_eq!(error.target(), "dram/0");
+        assert_eq!(error.target(), "dram/1");
         assert_eq!(error.kind(), ErrorKind::Bus);
         assert_eq!(error.retry_disposition(), RetryDisposition::AfterDelay);
-        assert_eq!(error.to_string(), "dram/0: bus access failed");
+        assert_eq!(error.to_string(), "dram/1: bus access failed");
         assert_eq!(error.source().unwrap().to_string(), "injected failure");
     }
 }

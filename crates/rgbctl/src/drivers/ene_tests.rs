@@ -215,8 +215,7 @@ fn rainbow_uses_the_allowlisted_transaction_order() {
 
     device.apply_mode(EneMode::Rainbow).unwrap();
 
-    let mut expected = signature_reads(0x71).collect::<Vec<_>>();
-    expected.extend(firmware_read(0x71, ENE_REGISTER_MICRON_CHECK));
+    let mut expected = Vec::new();
     for (register, value) in [
         (ENE_REGISTER_MODE, 0x05),
         (ENE_REGISTER_SPEED, 0x02),
@@ -240,49 +239,23 @@ fn rainbow_uses_the_allowlisted_transaction_order() {
 }
 
 #[test]
-fn signature_mismatch_prevents_all_writes() {
+fn signature_mismatch_skips_device_during_detection_without_writes() {
     let state = Rc::new(RefCell::new(MockBusState {
+        populated_addresses: Some(vec![0x71, 0x73]),
         signature_override: Some((0x73, 0xA4, 0xFF)),
         ..MockBusState::default()
     }));
-    let mut device = mock_device(0x73, Rc::clone(&state));
 
-    let error = device.apply_mode(EneMode::Off).unwrap_err();
-    let ene_error = error.downcast_ref::<EneError>().unwrap();
-    assert!(matches!(
-        ene_error,
-        EneError::SignatureMismatch {
-            address: 0x73,
-            register: 0xA4,
-            actual: 0xFF,
-            expected: 0x04,
-        }
-    ));
-    assert!(
-        state
-            .borrow()
-            .operations
-            .iter()
-            .all(|operation| matches!(operation, Operation::Read { .. }))
-    );
-}
+    let devices = detect_with_opener(|address| -> Result<_, MockError> {
+        Ok((
+            format!("/dev/mock-i2c @ 0x{address:02X}"),
+            MockSmbus::new(address, Rc::clone(&state)),
+        ))
+    })
+    .unwrap();
 
-#[test]
-fn micron_firmware_is_rejected_before_state_writes() {
-    let mut firmware_bytes = HashMap::new();
-    firmware_bytes.insert(0x73, MICRON_FIRMWARE_MARKER.to_vec());
-    let state = Rc::new(RefCell::new(MockBusState {
-        firmware_bytes,
-        ..MockBusState::default()
-    }));
-    let mut device = mock_device(0x73, Rc::clone(&state));
-
-    let error = device.apply_mode(EneMode::Off).unwrap_err();
-    let ene_error = error.downcast_ref::<EneError>().unwrap();
-    assert!(matches!(
-        ene_error,
-        EneError::IncompatibleMicronFirmware { address: 0x73 }
-    ));
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id_suffix(), "1");
     assert!(
         state
             .borrow()
@@ -293,16 +266,88 @@ fn micron_firmware_is_rejected_before_state_writes() {
 }
 
 #[test]
-fn micron_prefix_without_nul_is_not_rejected() {
+fn micron_firmware_is_rejected_during_detection_without_writes() {
     let mut firmware_bytes = HashMap::new();
-    firmware_bytes.insert(0x71, b"MicronX".to_vec());
+    firmware_bytes.insert(0x73, MICRON_FIRMWARE_MARKER.to_vec());
     let state = Rc::new(RefCell::new(MockBusState {
+        populated_addresses: Some(vec![0x71, 0x73]),
         firmware_bytes,
         ..MockBusState::default()
     }));
-    let mut device = mock_device(0x71, Rc::clone(&state));
 
-    device.verify().unwrap();
+    let devices = detect_with_opener(|address| -> Result<_, MockError> {
+        Ok((
+            format!("/dev/mock-i2c @ 0x{address:02X}"),
+            MockSmbus::new(address, Rc::clone(&state)),
+        ))
+    })
+    .unwrap();
+
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id_suffix(), "1");
+
+    let mut expected = signature_reads(0x71).collect::<Vec<_>>();
+    expected.extend(firmware_read(0x71, ENE_REGISTER_MICRON_CHECK));
+    expected.extend(signature_reads(0x73));
+    for offset in 0..MICRON_FIRMWARE_MARKER.len() {
+        expected.extend(firmware_read(
+            0x73,
+            ENE_REGISTER_MICRON_CHECK + offset as u16,
+        ));
+    }
+    assert_eq!(state.borrow().operations, expected);
+}
+
+#[test]
+fn micron_prefix_without_nul_is_accepted_by_detector() {
+    let mut firmware_bytes = HashMap::new();
+    firmware_bytes.insert(0x71, b"MicronX".to_vec());
+    let state = Rc::new(RefCell::new(MockBusState {
+        populated_addresses: Some(vec![0x71]),
+        firmware_bytes,
+        ..MockBusState::default()
+    }));
+
+    let devices = detect_with_opener(|address| -> Result<_, MockError> {
+        Ok((
+            format!("/dev/mock-i2c @ 0x{address:02X}"),
+            MockSmbus::new(address, Rc::clone(&state)),
+        ))
+    })
+    .unwrap();
+
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id_suffix(), "1");
+}
+
+#[test]
+fn firmware_read_failure_rejects_candidate_without_writes() {
+    let failed_operation = Operation::Read {
+        address: 0x71,
+        register: ENE_COMMAND_READ,
+    };
+    let state = Rc::new(RefCell::new(MockBusState {
+        populated_addresses: Some(vec![0x71]),
+        fail_on: Some(failed_operation),
+        ..MockBusState::default()
+    }));
+
+    let devices = detect_with_opener(|address| -> Result<_, MockError> {
+        Ok((
+            format!("/dev/mock-i2c @ 0x{address:02X}"),
+            MockSmbus::new(address, Rc::clone(&state)),
+        ))
+    })
+    .unwrap();
+
+    assert!(devices.is_empty());
+    assert!(
+        state
+            .borrow()
+            .operations
+            .iter()
+            .all(|operation| !matches!(operation, Operation::WriteByte { .. }))
+    );
 }
 
 #[test]

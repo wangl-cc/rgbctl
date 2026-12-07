@@ -8,7 +8,7 @@ use std::str::FromStr;
 const EXIT_CODES_HELP: &str = "\
 Exit codes:
   0   Success
-  1   Runtime error (no matching devices, verification, unsupported mode, or write failure)
+  1   Runtime error (no matching devices, bus error, unsupported mode, or write failure)
   2   Invalid CLI arguments or malformed TARGET:MODE
   75  Temporary pre-access failure (EX_TEMPFAIL; bus/device not ready or lock busy)";
 
@@ -29,7 +29,7 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// List discovered RGB devices and their supported modes.
     List,
-    /// Verify matching devices without changing lighting state.
+    /// Discover and match devices without changing lighting state.
     Probe {
         #[arg(value_name = "TARGET")]
         target: DeviceSelector,

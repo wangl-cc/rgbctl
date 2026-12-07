@@ -1,4 +1,4 @@
-//! Device discovery, target selection, and coordinated preflight/apply.
+//! Device discovery, target selection, and coordinated mode application.
 
 use crate::bus::smbus::SmbusBus;
 use crate::device::{DeviceType, DynApplyError, DynDevice, ModeInfo};
@@ -82,7 +82,7 @@ impl FromStr for DeviceSelector {
     }
 }
 
-/// Immutable metadata snapshot for one discovered RGB device.
+/// Immutable metadata snapshot for one discovered and verified RGB device.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceSummary {
     /// Registry-assigned instance ID derived from device type and hardware slot (e.g. `"dram/1"`).
@@ -120,13 +120,13 @@ impl DeviceEntry {
     }
 }
 
-/// Collection of discovered hardware devices with coordinated preflight and apply.
+/// Collection of discovered, verified hardware devices with coordinated mode application.
 pub struct DeviceRegistry {
     entries: Vec<DeviceEntry>,
 }
 
 impl DeviceRegistry {
-    /// Discovers all supported RGB devices across safe system buses.
+    /// Discovers and verifies all supported RGB devices across safe system buses.
     pub fn discover() -> Result<Self, Error> {
         let buses = SmbusBus::discover_dimm_buses().map_err(|source| {
             Error::new("smbus", ErrorKind::Bus, source.retry_disposition(), source)
@@ -195,29 +195,17 @@ impl DeviceRegistry {
         Ok(indices)
     }
 
-    /// Verifies all devices matching `selector` without changing lighting state.
-    pub fn verify(&mut self, selector: &DeviceSelector) -> Result<Vec<DeviceSummary>, Error> {
+    /// Returns summaries for all discovered devices matching `selector`.
+    pub fn select(&self, selector: &DeviceSelector) -> Result<Vec<DeviceSummary>, Error> {
         let indices = self.matching_indices(selector)?;
-        let mut verified = Vec::with_capacity(indices.len());
-
-        for index in indices {
-            let entry = &mut self.entries[index];
-            entry.device.verify().map_err(|source| {
-                Error::from_boxed(
-                    entry.id.as_str(),
-                    ErrorKind::Verification,
-                    RetryDisposition::Never,
-                    source,
-                )
-            })?;
-            verified.push(entry.summary());
-        }
-
-        Ok(verified)
+        Ok(indices
+            .into_iter()
+            .map(|index| self.entries[index].summary())
+            .collect())
     }
 
-    /// Verifies mode support and hardware preflight across all matching devices,
-    /// then applies `mode` to each one.
+    /// Validates mode support across all matching devices before applying `mode`
+    /// to each one.
     pub fn apply(
         &mut self,
         selector: &DeviceSelector,
@@ -225,23 +213,13 @@ impl DeviceRegistry {
     ) -> Result<Vec<DeviceSummary>, Error> {
         let indices = self.matching_indices(selector)?;
 
-        // Preflight mode parsing and hardware verification across every selected
-        // target before issuing any write (prevents partial updates when mixed
-        // devices support different modes).
+        // Ensure every matched target supports the requested mode before writing any device.
         for &index in &indices {
-            let entry = &mut self.entries[index];
+            let entry = &self.entries[index];
             entry.device.validate_mode(mode).map_err(|source| {
                 Error::from_boxed(
                     entry.id.as_str(),
                     ErrorKind::UnsupportedMode,
-                    RetryDisposition::Never,
-                    source,
-                )
-            })?;
-            entry.device.verify().map_err(|source| {
-                Error::from_boxed(
-                    entry.id.as_str(),
-                    ErrorKind::Verification,
                     RetryDisposition::Never,
                     source,
                 )

@@ -40,9 +40,9 @@ fn list() -> Result<(), rgbctl::Error> {
 }
 
 fn probe(target: &DeviceSelector) -> Result<(), rgbctl::Error> {
-    let mut registry = DeviceRegistry::discover()?;
-    let verified = registry.verify(target)?;
-    for device in verified {
+    let registry = DeviceRegistry::discover()?;
+    let matched = registry.select(target)?;
+    for device in matched {
         println!(
             "probe: OK ({}; {}; {}; no state changes)",
             device.id, device.name, device.location

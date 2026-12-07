@@ -1,10 +1,9 @@
 //! Core device abstraction modeled after OpenRGB's `RGBController`.
 //!
-//! Each physical controller implements [`Device`] with its own associated
-//! [`Device::Mode`] type and declares a [`DeviceType`] plus a stable,
-//! hardware-derived [`Device::id_suffix`]. [`DynDevice`] provides object-safe
-//! erasure via a blanket implementation so heterogeneous devices discovered at
-//! runtime can live in a single registry.
+//! Hardware detectors verify device identity and compatibility before
+//! constructing a [`Device`] instance. Each physical controller implements
+//! [`Device`] with its own associated [`Device::Mode`] type, declares a
+//! [`DeviceType`], and provides a stable hardware-derived [`Device::id_suffix`].
 
 use crate::error::BoxError;
 use std::error::Error as StdError;
@@ -96,10 +95,7 @@ pub trait Device {
     /// Modes supported by this device.
     fn supported_modes(&self) -> &'static [ModeInfo];
 
-    /// Verifies device identity and firmware compatibility without changing lighting state.
-    fn verify(&mut self) -> Result<(), BoxError>;
-
-    /// Applies a strongly typed device mode.
+    /// Applies a strongly typed device mode to this verified device.
     fn apply_mode(&mut self, mode: Self::Mode) -> Result<(), BoxError>;
 }
 
@@ -127,8 +123,6 @@ pub trait DynDevice {
     fn location(&self) -> &str;
     /// Modes supported by this device.
     fn supported_modes(&self) -> &'static [ModeInfo];
-    /// Verifies device compatibility without changing lighting state.
-    fn verify(&mut self) -> Result<(), BoxError>;
     /// Parses `mode` with the device's `Mode` type without touching hardware.
     fn validate_mode(&self, mode: &str) -> Result<(), BoxError>;
     /// Parses a mode string using the device's own `Mode` type and applies it.
@@ -154,10 +148,6 @@ impl<D: Device> DynDevice for D {
 
     fn supported_modes(&self) -> &'static [ModeInfo] {
         Device::supported_modes(self)
-    }
-
-    fn verify(&mut self) -> Result<(), BoxError> {
-        Device::verify(self)
     }
 
     fn validate_mode(&self, mode: &str) -> Result<(), BoxError> {

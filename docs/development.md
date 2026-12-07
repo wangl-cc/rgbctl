@@ -35,8 +35,8 @@ crates/
    - `DeviceType` (`dram`, `motherboard`, `gpu`, `led-strip`) classifies hardware categories rather than pretending a category is a unique ID.
    - Each physical controller implements `Device` with its own `type Mode: FromStr`, `supported_modes()`, and a stable hardware-derived `id_suffix()` (for ENE DRAM: `address - 0x70`, yielding `dram/1` and `dram/3` so adding or removing other DIMMs never shifts IDs).
    - `DynDevice` has a blanket `impl<D: Device> DynDevice for D`, letting `DeviceRegistry` store heterogeneous devices without wrapper boilerplate.
-3. **Protocol Detectors & Drivers (`drivers`)**: Each driver module provides a detector that probes safe candidate addresses on a shared bus and returns individual `Box<dyn DynDevice>` instances.
-4. **Registry Orchestration (`registry`)**: `DeviceRegistry::discover()` collects devices, builds `<device_type>/<id_suffix>` IDs, parses `DeviceSelector` targets (`dram`, `dram/1`, `all`), and validates both `validate_mode()` and `verify()` across **all** selected devices (preflight) before issuing any writes.
+3. **Protocol Detectors & Drivers (`drivers`)**: Each driver module provides a detector that verifies hardware compatibility on a shared bus before constructing any `Device` instance, so unverified hardware is never exposed.
+4. **Registry Orchestration (`registry`)**: `DeviceRegistry::discover()` collects verified devices, builds `<device_type>/<id_suffix>` IDs, parses `DeviceSelector` targets (`dram`, `dram/1`, `all`), and validates `validate_mode()` across **all** selected devices before issuing any writes.
 
 ## Supported buses and hardware
 

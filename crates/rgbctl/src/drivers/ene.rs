@@ -3,12 +3,13 @@
 //! Derived from OpenRGB's `ENESMBusController` and `DetectENESMBusControllers`
 //! (commit `7b1817a0b8f4c775872da178d431266484a4d582`).
 //!
-//! Safety invariants enforced by this driver:
+//! Detection and safety invariants enforced by this driver:
 //! - Never probes SPD EEPROM addresses (`0x50..=0x57`) or ENE remapping (`0x77`).
 //! - Never writes persistent controller save registers (`0x80F8`, `0x80F9`).
-//! - Every candidate address must pass the 16-byte ENE signature (`0xA0..=0xAF`)
-//!   and must not carry the NUL-terminated `"Micron\0"` incompatible firmware
-//!   marker at `0x1030` before being exposed or written.
+//! - During detection, every candidate address must pass the 16-byte ENE
+//!   signature (`0xA0..=0xAF`) and must not carry the NUL-terminated `"Micron\0"`
+//!   incompatible firmware marker at `0x1030` before an [`EneDramDevice`] is
+//!   constructed.
 
 use crate::bus::smbus::{SmbusBus, SmbusError, SmbusIo};
 use crate::device::{Device, DeviceType, DynDevice, ModeInfo};
@@ -116,40 +117,6 @@ const SUPPORTED_MODES: &[ModeInfo] = &[
 
 #[derive(Debug, Error)]
 pub(crate) enum EneError {
-    #[error("read failed at 0x{address:02X}, signature register 0x{register:02X}")]
-    SignatureRead {
-        address: u16,
-        register: u8,
-        #[source]
-        source: BoxError,
-    },
-    #[error(
-        "ENE signature mismatch at 0x{address:02X}, register 0x{register:02X}: got 0x{actual:02X}, expected 0x{expected:02X}"
-    )]
-    SignatureMismatch {
-        address: u16,
-        register: u8,
-        actual: u8,
-        expected: u8,
-    },
-    #[error(
-        "register-select write failed at 0x{address:02X} while reading register 0x{register:04X}"
-    )]
-    RegisterReadSelect {
-        address: u16,
-        register: u16,
-        #[source]
-        source: BoxError,
-    },
-    #[error("register read failed at 0x{address:02X}, register 0x{register:04X}")]
-    RegisterRead {
-        address: u16,
-        register: u16,
-        #[source]
-        source: BoxError,
-    },
-    #[error("known-incompatible Micron ENE firmware at address 0x{address:02X}")]
-    IncompatibleMicronFirmware { address: u16 },
     #[error(
         "register-select write failed at 0x{address:02X}, register 0x{register:04X}, value 0x{value:02X} (after {completed_registers}/{total_registers} updates)"
     )]
@@ -176,7 +143,7 @@ pub(crate) enum EneError {
     },
 }
 
-/// One physical ENE SMBus DRAM controller at a single 7-bit SMBus address.
+/// One verified physical ENE SMBus DRAM controller at a single 7-bit SMBus address.
 pub struct EneDramDevice<T> {
     address: u16,
     location: String,
@@ -190,65 +157,6 @@ impl<T: SmbusIo> EneDramDevice<T> {
             location,
             target,
         }
-    }
-
-    fn verify_signature(&mut self) -> Result<(), EneError> {
-        for offset in 0..ENE_SIGNATURE_LEN {
-            let register = ENE_SIGNATURE_START + offset;
-            let actual =
-                self.target
-                    .read_byte_data(register)
-                    .map_err(|source| EneError::SignatureRead {
-                        address: self.address,
-                        register,
-                        source: Box::new(source),
-                    })?;
-
-            if actual != offset {
-                return Err(EneError::SignatureMismatch {
-                    address: self.address,
-                    register,
-                    actual,
-                    expected: offset,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn read_register(&mut self, register: u16) -> Result<u8, EneError> {
-        self.target
-            .write_word_data(ENE_COMMAND_REGISTER, register.swap_bytes())
-            .map_err(|source| EneError::RegisterReadSelect {
-                address: self.address,
-                register,
-                source: Box::new(source),
-            })?;
-        self.target
-            .read_byte_data(ENE_COMMAND_READ)
-            .map_err(|source| EneError::RegisterRead {
-                address: self.address,
-                register,
-                source: Box::new(source),
-            })
-    }
-
-    fn reject_incompatible_firmware(&mut self) -> Result<(), EneError> {
-        for (offset, &expected) in MICRON_FIRMWARE_MARKER.iter().enumerate() {
-            let register = ENE_REGISTER_MICRON_CHECK + offset as u16;
-            if self.read_register(register)? != expected {
-                return Ok(());
-            }
-        }
-        Err(EneError::IncompatibleMicronFirmware {
-            address: self.address,
-        })
-    }
-
-    fn verify_target(&mut self) -> Result<(), EneError> {
-        self.verify_signature()?;
-        self.reject_incompatible_firmware()?;
-        Ok(())
     }
 
     fn write_mode(&mut self, mode: EneMode) -> Result<(), EneError> {
@@ -303,18 +211,40 @@ impl<T: SmbusIo> Device for EneDramDevice<T> {
         SUPPORTED_MODES
     }
 
-    fn verify(&mut self) -> Result<(), BoxError> {
-        self.verify_target().map_err(BoxError::from)
-    }
-
     fn apply_mode(&mut self, mode: Self::Mode) -> Result<(), BoxError> {
-        self.verify_target()?;
         self.write_mode(mode).map_err(BoxError::from)
     }
 }
 
+fn is_compatible_ene_target<T: SmbusIo>(target: &mut T) -> bool {
+    for offset in 0..ENE_SIGNATURE_LEN {
+        match target.read_byte_data(ENE_SIGNATURE_START + offset) {
+            Ok(actual) if actual == offset => {}
+            Ok(_) | Err(_) => return false,
+        }
+    }
+
+    for (offset, &expected) in MICRON_FIRMWARE_MARKER.iter().enumerate() {
+        let register = ENE_REGISTER_MICRON_CHECK + offset as u16;
+        if target
+            .write_word_data(ENE_COMMAND_REGISTER, register.swap_bytes())
+            .is_err()
+        {
+            return false;
+        }
+        match target.read_byte_data(ENE_COMMAND_READ) {
+            Ok(actual) if actual == expected => {}
+            Ok(_) => return true,
+            Err(_) => return false,
+        }
+    }
+
+    // Full NUL-terminated "Micron\0" marker matched: reject this incompatible firmware.
+    false
+}
+
 /// Probes candidate ENE addresses on one locked DIMM SMBus and returns one
-/// [`EneDramDevice`] per verified DIMM slot.
+/// verified [`EneDramDevice`] per compatible DIMM slot.
 pub(crate) fn detect_on_bus(bus: &SmbusBus) -> Result<Vec<Box<dyn DynDevice>>, SmbusError> {
     detect_with_opener(|address| {
         let target = bus.open_target(address)?;
@@ -334,18 +264,8 @@ where
 
     for &address in CANDIDATE_ADDRESSES {
         let (location, mut target) = open(address)?;
-        // Probe byte 0 of the signature first so empty DIMM slots (ENXIO / EREMOTEIO)
-        // are skipped quietly without treating unpopulated slots as errors.
-        match target.read_byte_data(ENE_SIGNATURE_START) {
-            Ok(0x00) => {}
-            Ok(_) => continue,
-            Err(error) if T::is_no_ack(&error) => continue,
-            Err(_) => continue,
-        }
-
-        let mut device = EneDramDevice::new(address, location, target);
-        if device.verify_target().is_ok() {
-            devices.push(Box::new(device));
+        if is_compatible_ene_target(&mut target) {
+            devices.push(Box::new(EneDramDevice::new(address, location, target)));
         }
     }
 
