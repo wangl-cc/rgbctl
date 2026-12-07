@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use clap::{CommandFactory, Parser, Subcommand};
-use rgbctl::{DeviceId, Mode, ParseDeviceIdError, ParseModeError};
+use rgbctl::{DeviceSelector, ParseDeviceSelectorError};
 use std::error::Error as StdError;
 use std::fmt;
 use std::io::{self, Write};
@@ -11,7 +11,7 @@ use std::str::FromStr;
 #[command(
     name = "rgbctl",
     version,
-    about = "Control allowlisted RGB devices on Linux",
+    about = "OpenRGB-derived one-shot RGB controller for Linux",
     disable_help_subcommand = true
 )]
 pub(crate) struct Cli {
@@ -19,88 +19,92 @@ pub(crate) struct Cli {
     pub(crate) command: Option<Command>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Subcommand)]
+#[derive(Clone, Debug, Eq, PartialEq, Subcommand)]
 pub(crate) enum Command {
-    /// Match and verify a device without applying a lighting mode.
+    /// List discovered RGB devices and their supported modes.
+    List,
+    /// Verify matching devices without changing lighting state.
     Probe {
-        #[arg(value_name = "DEVICE")]
-        device: DeviceId,
+        #[arg(value_name = "TARGET")]
+        target: DeviceSelector,
     },
-    /// Apply a lighting mode to a device.
+    /// Apply a device-specific lighting mode to matching devices.
     Set {
-        #[arg(value_name = "DEVICE")]
-        device: DeviceId,
+        #[arg(value_name = "TARGET")]
+        target: DeviceSelector,
         #[arg(value_name = "MODE")]
-        mode: Mode,
+        mode: String,
     },
-    /// Apply a systemd template instance (`DEVICE:MODE`).
+    /// Apply a systemd template instance (`TARGET:MODE`).
     Apply {
-        #[arg(value_name = "DEVICE:MODE")]
-        target: DeviceMode,
+        #[arg(value_name = "TARGET:MODE")]
+        instance: TargetMode,
     },
 }
 
-/// Parsed `DEVICE:MODE` value used by `rgbctl apply` and `rgbctl@.service`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DeviceMode {
-    device: DeviceId,
-    mode: Mode,
+/// Parsed `TARGET:MODE` value used by `rgbctl apply` and `rgbctl@.service`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TargetMode {
+    target: DeviceSelector,
+    mode: String,
 }
 
-impl DeviceMode {
-    pub(crate) const fn new(device: DeviceId, mode: Mode) -> Self {
-        Self { device, mode }
+impl TargetMode {
+    pub(crate) fn new(target: DeviceSelector, mode: impl Into<String>) -> Self {
+        Self {
+            target,
+            mode: mode.into(),
+        }
     }
 
-    pub(crate) const fn device(self) -> DeviceId {
-        self.device
+    pub(crate) fn target(&self) -> &DeviceSelector {
+        &self.target
     }
 
-    pub(crate) const fn mode(self) -> Mode {
-        self.mode
+    pub(crate) fn mode(&self) -> &str {
+        &self.mode
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum ParseDeviceModeError {
+pub(crate) enum ParseTargetModeError {
     Format,
-    Device(ParseDeviceIdError),
-    Mode(ParseModeError),
+    Target(ParseDeviceSelectorError),
 }
 
-impl fmt::Display for ParseDeviceModeError {
+impl fmt::Display for ParseTargetModeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Format => formatter.write_str("expected DEVICE:MODE, for example dram:off"),
-            Self::Device(error) => error.fmt(formatter),
-            Self::Mode(error) => error.fmt(formatter),
+            Self::Format => {
+                formatter.write_str("expected TARGET:MODE, for example dram:off or dram/0:rainbow")
+            }
+            Self::Target(error) => error.fmt(formatter),
         }
     }
 }
 
-impl StdError for ParseDeviceModeError {
+impl StdError for ParseTargetModeError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Format => None,
-            Self::Device(error) => Some(error),
-            Self::Mode(error) => Some(error),
+            Self::Target(error) => Some(error),
         }
     }
 }
 
-impl FromStr for DeviceMode {
-    type Err = ParseDeviceModeError;
+impl FromStr for TargetMode {
+    type Err = ParseTargetModeError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let Some((device, mode)) = value.split_once(':') else {
-            return Err(ParseDeviceModeError::Format);
+        let Some((target, mode)) = value.split_once(':') else {
+            return Err(ParseTargetModeError::Format);
         };
-        if device.is_empty() || mode.is_empty() || mode.contains(':') {
-            return Err(ParseDeviceModeError::Format);
+        if target.is_empty() || mode.is_empty() || mode.contains(':') {
+            return Err(ParseTargetModeError::Format);
         }
         Ok(Self::new(
-            device.parse().map_err(ParseDeviceModeError::Device)?,
-            mode.parse().map_err(ParseDeviceModeError::Mode)?,
+            target.parse().map_err(ParseTargetModeError::Target)?,
+            mode,
         ))
     }
 }
@@ -113,10 +117,10 @@ pub(crate) fn print_help() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, DeviceMode, ParseDeviceModeError};
+    use super::{Cli, Command, ParseTargetModeError, TargetMode};
     use clap::Parser;
     use clap::error::ErrorKind;
-    use rgbctl::{DeviceId, Mode};
+    use rgbctl::{DeviceSelector, DeviceType};
 
     fn parse(args: &[&str]) -> Result<Option<Command>, clap::Error> {
         Ok(Cli::try_parse_from(std::iter::once("rgbctl").chain(args.iter().copied()))?.command)
@@ -124,36 +128,43 @@ mod tests {
 
     #[test]
     fn parses_supported_commands() {
+        assert_eq!(parse(&["list"]).unwrap(), Some(Command::List));
         assert_eq!(
             parse(&["probe", "dram"]).unwrap(),
             Some(Command::Probe {
-                device: DeviceId::Dram
+                target: DeviceSelector::Type(DeviceType::Dram),
+            })
+        );
+        assert_eq!(
+            parse(&["probe", "dram/0"]).unwrap(),
+            Some(Command::Probe {
+                target: DeviceSelector::Id("dram/0".to_owned()),
             })
         );
         assert_eq!(
             parse(&["set", "dram", "off"]).unwrap(),
             Some(Command::Set {
-                device: DeviceId::Dram,
-                mode: Mode::Off,
+                target: DeviceSelector::Type(DeviceType::Dram),
+                mode: "off".to_owned(),
             })
         );
         assert_eq!(
-            parse(&["set", "dram", "rainbow"]).unwrap(),
+            parse(&["set", "dram/1", "rainbow"]).unwrap(),
             Some(Command::Set {
-                device: DeviceId::Dram,
-                mode: Mode::Rainbow,
+                target: DeviceSelector::Id("dram/1".to_owned()),
+                mode: "rainbow".to_owned(),
             })
         );
         assert_eq!(
             parse(&["apply", "dram:off"]).unwrap(),
             Some(Command::Apply {
-                target: DeviceMode::new(DeviceId::Dram, Mode::Off),
+                instance: TargetMode::new(DeviceSelector::Type(DeviceType::Dram), "off"),
             })
         );
         assert_eq!(
-            parse(&["apply", "dram:rainbow"]).unwrap(),
+            parse(&["apply", "dram/0:rainbow"]).unwrap(),
             Some(Command::Apply {
-                target: DeviceMode::new(DeviceId::Dram, Mode::Rainbow),
+                instance: TargetMode::new(DeviceSelector::Id("dram/0".to_owned()), "rainbow"),
             })
         );
     }
@@ -180,17 +191,16 @@ mod tests {
     fn rejects_unknown_or_malformed_arguments() {
         assert!(parse(&["rainbow"]).is_err());
         assert!(parse(&["probe"]).is_err());
-        assert!(parse(&["probe", "gpu"]).is_err());
+        assert!(parse(&["probe", "unknown"]).is_err());
         assert!(parse(&["set", "dram"]).is_err());
-        assert!(parse(&["set", "dram", "on"]).is_err());
         assert!(parse(&["set", "dram", "off", "extra"]).is_err());
         assert!(parse(&["apply", "dram-off"]).is_err());
         assert!(parse(&["apply", "dram:off:extra"]).is_err());
 
         for value in ["dram", ":off", "dram:", "dram:off:extra"] {
             assert_eq!(
-                value.parse::<DeviceMode>(),
-                Err(ParseDeviceModeError::Format)
+                value.parse::<TargetMode>(),
+                Err(ParseTargetModeError::Format)
             );
         }
     }

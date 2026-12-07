@@ -27,7 +27,7 @@ The Nix package installs the `rgbctl@.service` template automatically. On NixOS,
 
 ## Enable and switch modes
 
-The instance name uses the `DEVICE:MODE` format (for example `dram:off` or `dram:rainbow`):
+The instance name uses the `TARGET:MODE` format, where `TARGET` can be a device type (`dram`), an instance ID (`dram/0`), or `all`:
 
 ```bash
 sudo systemctl enable --now rgbctl@dram:off.service
@@ -44,8 +44,8 @@ sudo systemctl enable --now rgbctl@dram:rainbow.service
 
 ## Retry and sandboxing behavior
 
-- **Retries**: `Restart=no` with `RestartForceExitStatus=75` (`RestartSec=2s`, `StartLimitBurst=10` within `60s`). `systemd` retries only temporary pre-access failures (`EX_TEMPFAIL`, exit code `75`), such as the SMBus adapter or `/dev/i2c-*` node not being ready yet or another `rgbctl` process holding the bus lock. Argument errors (`2`), unmatched hardware, verification failures, and mid-write failures (`1`) are never retried automatically.
-- **Kernel modules**: the unit requests `modprobe@i2c-dev.service` and `modprobe@i2c-piix4.service`. When adding profiles on other platforms (such as Intel `i2c-i801` or future non-I2C transports), adjust `Wants=`/`After=` and `DeviceAllow=` accordingly.
+- **Retries**: `Restart=no` with `RestartForceExitStatus=75` (`RestartSec=2s`, `StartLimitBurst=10` within `60s`). `systemd` retries only temporary pre-access failures (`EX_TEMPFAIL`, exit code `75`), such as the SMBus adapter or `/dev/i2c-*` node not being ready yet or another `rgbctl` process holding the bus lock. Argument errors (`2`), no matching devices, verification failures, unsupported modes, and mid-write failures (`1`) are never retried automatically.
+- **Kernel modules**: the unit requests `modprobe@i2c-dev.service` and `modprobe@i2c-piix4.service`. On Intel platforms (`i2c-i801`) or future non-I2C transports, adjust `Wants=`/`After=` and `DeviceAllow=` accordingly.
 - **Device isolation**: `DevicePolicy=closed` with `DeviceAllow=char-i2c rw` restricts device-node access to I2C character devices.
 
 ## Uninstall
@@ -67,5 +67,5 @@ journalctl -u 'rgbctl@dram:off.service' -b
 ```
 
 - **Repeated exit `75`**: confirm the kernel modules are available (`lsmod | grep i2c`) and `/dev/i2c-*` exists, and check whether another `rgbctl` process is running. Note that `flock` is cooperative between `rgbctl` instances only and does not block external tools such as OpenRGB.
-- **Exit `1` with `no allowlisted profile matched`**: inspect the printed host DMI values and compare them against [Supported hardware](hardware.md) (BIOS updates occasionally change DMI strings).
+- **Exit `1` with `no matching RGB devices found`**: run `sudo rgbctl list` to see which devices were detected and check [Supported hardware](hardware.md).
 - **Exit `1` with `ENE signature mismatch` or `IncompatibleMicronFirmware`**: hardware does not match the expected ENE controller; do not force writes.

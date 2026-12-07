@@ -1,67 +1,56 @@
 # Architecture
 
-`rgbctl` is organized as a two-crate Cargo workspace with a clear split between hardware control logic and CLI/process concerns.
+`rgbctl` is organized as a two-crate Cargo workspace modeled after OpenRGB's separation between shared buses, protocol detectors, per-device controllers (`RGBController`), and CLI/process presentation.
 
 ## Workspace layout
 
 ```text
 crates/
-├── rgbctl/                  # Core hardware library (no CLI or systemd syntax)
+├── rgbctl/                     # Core hardware library (no CLI or systemd syntax)
 │   └── src/
-│       ├── lib.rs           # Public API exports
-│       ├── model.rs         # Logical DeviceId and Mode types
-│       ├── error.rs         # Driver-agnostic Error, ErrorKind, RetryDisposition
-│       ├── catalog.rs       # Allowlisted HardwareProfile registry and matching
-│       ├── controller.rs    # DeviceController orchestration (catalog -> driver)
-│       ├── platform/
+│       ├── lib.rs              # Public API exports
+│       ├── error.rs            # Driver-agnostic Error, ErrorKind, RetryDisposition
+│       ├── device.rs           # Device trait (associated Mode), DynDevice erasure,
+│       │                       # DeviceType, ModeInfo, and DeviceSelector
+│       ├── bus/
 │       │   ├── mod.rs
-│       │   ├── dmi.rs       # Shared Linux DMI host identity reader & matcher
-│       │   └── i2c.rs       # Linux sysfs I2C adapter discovery & flock BusLock
-│       └── drivers/
-│           ├── mod.rs       # Uniform Driver trait & DriverSpec dispatch
-│           └── ene/
-│               ├── mod.rs   # ENE SMBus protocol driver (OpenRGB-derived)
-│               └── tests.rs # Isolated mock SMBus & protocol unit tests
-└── rgbctl-cli/              # Binary crate (`rgbctl`)
+│       │   └── smbus.rs        # Shared SMBus discovery, Rc<BusLock>, and SmbusIo
+│       ├── drivers/
+│       │   ├── mod.rs
+│       │   └── ene/
+│       │       ├── mod.rs      # Per-DIMM EneDramDevice<T> (EneMode) & detector
+│       │       └── tests.rs    # Isolated mock SMBus & detector unit tests
+│       └── registry.rs         # DeviceRegistry: discovery, ID assignment, batch apply
+└── rgbctl-cli/                 # Binary crate (`rgbctl`)
     ├── src/
-    │   ├── main.rs          # Command dispatch, error-chain printing, exit codes
-    │   └── cli.rs           # clap commands & systemd DEVICE:MODE parser
-    └── tests/
-        └── cli.rs           # End-to-end binary argument & exit-code tests
+    │   ├── main.rs             # list / probe / set / apply, error chains, exit codes
+    │   └── cli.rs              # clap commands & systemd TARGET:MODE parser
+    └── tests/cli.rs            # End-to-end CLI argument & exit-code tests
 ```
 
-## Crate responsibilities
+## Core abstractions
 
-- **`rgbctl` (library)**:
-  - Owns logical identifiers (`DeviceId`, `Mode`), host/transport discovery (`platform`), protocol drivers (`drivers`), the allowlist catalog (`catalog`), and the `DeviceController` facade (`controller`).
-  - Exposes a driver-agnostic `Error` carrying `ErrorKind`, `RetryDisposition`, and the full underlying `source()` chain.
-  - Knows nothing about CLI flags, `DEVICE:MODE` systemd instance syntax, stdout formatting, or numeric exit codes.
-- **`rgbctl-cli` (binary)**:
-  - Parses `probe`, `set`, and `apply` commands with `clap`, including `DEVICE:MODE` parsing for `systemd` template instances.
-  - Maps `RetryDisposition::AfterDelay` to exit code `75` (`EX_TEMPFAIL`), other runtime failures to `1`, and CLI parsing errors to `2`.
+### 1. Shared Bus Layer (`bus`)
+Like OpenRGB's `i2c_smbus_interface`, `bus::smbus` owns sysfs adapter discovery, cooperative `flock` locking (`Rc<BusLock>` shared across all DIMMs on the same physical bus), and the `SmbusIo` trait. Future SMBus protocol drivers reuse this layer directly without duplicating bus discovery or lock management.
 
-## Execution flow
+### 2. Per-Device `Device` Trait & Associated `Mode` (`device`)
+- `DeviceType` (`dram`, `motherboard`, `gpu`, `led-strip`) classifies hardware categories rather than pretending a category is a unique ID.
+- Each physical controller (such as one DIMM slot at `0x71`) implements `Device` with its own `type Mode: FromStr` and `supported_modes()`. Modes are owned by the device, not by a global enum.
+- `RegisteredDevice<D>` implements the object-safe `DynDevice` trait automatically for any `D: Device`, allowing `DeviceRegistry` to hold heterogeneous devices in a single list and parse mode strings through each target device's own `Mode` type.
+- `DeviceSelector` selects either a whole category (`dram`), a single instance (`dram/0`), or `all`. Instance IDs use `/` so they never collide with `systemd`'s `TARGET:MODE` colon separator.
 
-1. `DeviceController::open(device_id)` reads host DMI fields once via `platform::dmi::HostDmi::read`.
-2. `catalog::select_profile` finds the **unique** allowlisted `HardwareProfile` matching both host DMI and `device_id` (rejecting zero or ambiguous matches).
-3. `DriverSpec::open` discovers the required OS transport (for SMBus: sysfs adapter matching + non-blocking `flock`), then opens the concrete driver (`Box<dyn Driver>`). Transport resources such as `BusLock` are owned by the driver that needs them, not by `DeviceController`.
-4. `DeviceController::verify` delegates to `Driver::verify`.
-5. `DeviceController::apply(mode)` checks `Driver::supported_modes()` first (returning `ErrorKind::UnsupportedMode` before touching hardware), then delegates to `Driver::apply(mode)`, which runs full preflight verification across all targets before issuing any state write.
+### 3. Protocol Detectors & Drivers (`drivers`)
+Each protocol module provides:
+- A detector function (e.g. `ene::detect_on_bus`) that safely probes candidate addresses/endpoints on a shared bus, skips empty slots, rejects incompatible firmware, and returns individual `DynDevice` instances.
+- A `Device` implementation enforcing protocol safety checks.
+
+### 4. Registry Orchestration (`registry`)
+`DeviceRegistry::discover()` runs all detectors and assigns deterministic per-type IDs (`dram/0`, `dram/1`, ...). When applying a mode to multiple selected devices (e.g. `rgbctl set dram off`), `DeviceRegistry::apply` runs `verify()` across **all** selected devices first (preflight) before issuing any writes.
 
 ## Safety invariants
 
-Every driver and catalog entry should uphold these invariants:
-
-- **No blind bus scanning**: only explicitly allowlisted addresses/devices are opened.
-- **Preflight before write**: all targets for a logical device must pass verification before any lighting-state write is issued to any target.
+- **No blind bus scanning**: only known DIMM/chipset SMBus host controllers and safe candidate addresses are probed.
+- **Preflight before write**: all selected devices must pass verification before any lighting-state write occurs.
 - **No persistent NVM writes**: changes remain volatile and reversible on power cycle.
-- **Conservative retry policy**: only explicitly temporary pre-access failures (missing adapter, missing device node, busy `flock`) return `RetryDisposition::AfterDelay`. Verification and write failures always return `RetryDisposition::Never`.
+- **Conservative retry policy**: only temporary pre-access bus conditions (missing adapter, missing `/dev/i2c-*`, busy `flock`) return `RetryDisposition::AfterDelay` (exit `75`). Verification, mode-parse, and write errors always return `RetryDisposition::Never` (exit `1`).
 - **No `unsafe` code**: enforced workspace-wide via `[workspace.lints.rust] unsafe_code = "forbid"`.
-
-## Adding a new OpenRGB-derived driver
-
-1. **Transport (if needed)**: add a module under `crates/rgbctl/src/platform/` (for example `hid.rs` for USB HID devices) with unit tests covering discovery and error retry classification.
-2. **Driver**: create `crates/rgbctl/src/drivers/<protocol>/mod.rs` (plus `tests.rs` with a transport mock) implementing the `Driver` trait. Document the OpenRGB controller reference commit and protocol safety invariants in the module header.
-3. **Dispatch**: add a variant to `DriverSpec` in `crates/rgbctl/src/drivers/mod.rs`.
-4. **Model (if needed)**: add new `DeviceId` or `Mode` variants in `crates/rgbctl/src/model.rs` (unsupported modes are rejected automatically per driver via `Driver::supported_modes()`).
-5. **Catalog & docs**: register the validated `HardwareProfile` in `crates/rgbctl/src/catalog.rs` and document the validated configuration in [Supported hardware](hardware.md).

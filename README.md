@@ -1,12 +1,12 @@
 # rgbctl
 
-`rgbctl` is a lightweight, CLI-first, one-shot RGB controller for explicitly allowlisted Linux hardware. Its protocol implementations and compatibility checks are adapted from [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB), constrained by strict host and device allowlists rather than general bus scanning.
+`rgbctl` is a lightweight, CLI-first, one-shot RGB controller for Linux. Its bus discovery, device model, and protocol safety checks are derived from [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB), constrained to safe buses and strict device verification rather than blind I2C scanning.
 
 ## Prerequisites
 
 - Linux with root access (or permissions on the target `/dev/i2c-*` device)
 - Rust 1.85 or newer to build from source
-- Kernel modules required by the matched transport loaded before running manually (for the currently allowlisted AMD SMBus profile: `i2c-dev` and `i2c-piix4`, e.g. `sudo modprobe i2c-dev i2c-piix4`)
+- Kernel modules for your SMBus controller loaded before running manually (e.g. `sudo modprobe i2c-dev i2c-piix4` on AMD, or `i2c-i801` on Intel)
 
 ## Build and install
 
@@ -21,24 +21,32 @@ For optional boot-time execution via `systemd` (including NixOS), see [systemd i
 
 ## Usage
 
-Verify the host allowlist and hardware signature without changing lighting state:
+List discovered RGB devices, their instance IDs, and the lighting modes each device supports:
+
+```bash
+sudo rgbctl list
+```
+
+Verify matching devices without changing lighting state:
 
 ```bash
 sudo rgbctl probe dram
+sudo rgbctl probe dram/0
 ```
 
-Apply a one-shot lighting mode:
+Apply a lighting mode to all devices of a type or to a single instance:
 
 ```bash
 sudo rgbctl set dram off
-sudo rgbctl set dram rainbow
+sudo rgbctl set dram/0 rainbow
+sudo rgbctl set all off
 ```
 
-Apply using the `DEVICE:MODE` syntax (primarily used by the `systemd` template unit):
+Apply using the `TARGET:MODE` syntax (primarily used by the `systemd` template unit):
 
 ```bash
 sudo rgbctl apply dram:off
-sudo rgbctl apply dram:rainbow
+sudo rgbctl apply dram/0:rainbow
 ```
 
 `rgbctl` exits immediately after the operation; it does not run as a daemon, monitor devices, or persist lighting state to controller NVM.
@@ -48,21 +56,21 @@ sudo rgbctl apply dram:rainbow
 | Code | Meaning |
 | --- | --- |
 | `0` | Success (including `--help` and `--version`) |
-| `2` | Invalid CLI arguments, unknown device/mode name, or malformed `DEVICE:MODE` |
+| `2` | Invalid CLI arguments, unknown target selector, or malformed `TARGET:MODE` |
 | `75` | Temporary pre-access failure (`EX_TEMPFAIL`); safe to retry after a delay (SMBus adapter not yet present, `/dev/i2c-*` not yet created, or `flock` busy) |
-| `1` | Non-retryable runtime error (unmatched hardware profile, driver open failure, verification/firmware mismatch, unsupported mode for the matched driver, or mid-write failure) |
+| `1` | Non-retryable runtime error (no matching devices, bus/permission error, verification/firmware mismatch, unsupported mode for the target device, or mid-write failure) |
 
 ## Safety model
 
-`rgbctl` refuses to touch hardware unless the host DMI identity, transport adapter, fixed device addresses, and controller-specific compatibility checks all match an allowlisted profile. It never scans I2C buses, accesses SPD EEPROMs (`0x50..=0x57`), remaps ENE addresses (`0x77`), or writes persistent save registers.
+`rgbctl` only opens known DIMM/chipset SMBus host controllers (never GPU DDC or arbitrary I2C buses) and only probes safe candidate addresses. It never scans SPD EEPROMs (`0x50..=0x57`), remaps ENE addresses (`0x77`), or writes persistent save registers.
 
 Hardware protocols are reverse-engineered (via OpenRGB) and not vendor-documented. These checks reduce wrong-target risk but cannot guarantee firmware safety or prove hardware health. See [Supported hardware and adding devices](docs/hardware.md) for details.
 
 ## Documentation
 
-- [Supported hardware and adding devices](docs/hardware.md) — validated hardware table, safety caveats, and how to inspect a host or add a new OpenRGB-backed profile
-- [systemd integration](docs/systemd.md) — installing `rgbctl@.service`, enabling/switching boot modes, and troubleshooting
-- [Architecture](docs/architecture.md) — workspace boundaries, module layers, safety invariants, and guide for adding new drivers
+- [Supported hardware and adding devices](docs/hardware.md) — supported buses/drivers, safety checks, and how to add new OpenRGB-derived detectors
+- [systemd integration](docs/systemd.md) — installing `rgbctl@.service`, NixOS module options, enabling/switching boot modes, and troubleshooting
+- [Architecture](docs/architecture.md) — OpenRGB-aligned `bus` / `device` / `drivers` / `registry` layers and safety invariants
 
 ## Development
 
@@ -76,4 +84,4 @@ cargo test --locked --workspace --all-features
 
 Licensed under [GPL-2.0-or-later](LICENSE).
 
-The ENE SMBus controller implementation is derived from OpenRGB's [ENESMBusController](https://gitlab.com/CalcProgrammer1/OpenRGB/-/tree/7b1817a0b8f4c775872da178d431266484a4d582/Controllers/ENESMBusController).
+The ENE SMBus controller and detector are derived from OpenRGB's [ENESMBusController](https://gitlab.com/CalcProgrammer1/OpenRGB/-/tree/7b1817a0b8f4c775872da178d431266484a4d582/Controllers/ENESMBusController).

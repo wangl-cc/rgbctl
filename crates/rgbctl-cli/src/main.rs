@@ -5,43 +5,72 @@
 mod cli;
 
 use clap::Parser;
-use cli::{Cli, Command, DeviceMode};
-use rgbctl::{DeviceController, DeviceId, RetryDisposition};
+use cli::{Cli, Command};
+use rgbctl::{DeviceRegistry, DeviceSelector, RetryDisposition};
 use std::error::Error as StdError;
 use std::io;
 use std::process::ExitCode;
 
 const EXIT_TEMPFAIL: u8 = 75;
 
-fn probe(device_id: DeviceId) -> Result<(), rgbctl::Error> {
-    let mut controller = DeviceController::open(device_id)?;
-    controller.verify()?;
-    println!(
-        "probe: OK ({device_id}; {}; {}; no state changes)",
-        controller.path().display(),
-        controller.target_label()
-    );
+fn format_modes(modes: &[rgbctl::ModeInfo]) -> String {
+    modes
+        .iter()
+        .map(|mode| mode.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn list() -> Result<(), rgbctl::Error> {
+    let registry = DeviceRegistry::discover()?;
+    let summaries = registry.summaries();
+    if summaries.is_empty() {
+        println!("no supported RGB devices found");
+        return Ok(());
+    }
+    for device in summaries {
+        println!(
+            "{} [{}]: {} ({}) modes=[{}]",
+            device.id,
+            device.device_type,
+            device.name,
+            device.location,
+            format_modes(device.supported_modes)
+        );
+    }
     Ok(())
 }
 
-fn set(target: DeviceMode) -> Result<(), rgbctl::Error> {
-    let mut controller = DeviceController::open(target.device())?;
-    controller.apply(target.mode())?;
-    println!(
-        "set: OK ({}={}; {}; {})",
-        target.device(),
-        target.mode(),
-        controller.path().display(),
-        controller.target_label()
-    );
+fn probe(target: &DeviceSelector) -> Result<(), rgbctl::Error> {
+    let mut registry = DeviceRegistry::discover()?;
+    let verified = registry.verify(target)?;
+    for device in verified {
+        println!(
+            "probe: OK ({}; {}; {}; no state changes)",
+            device.id, device.name, device.location
+        );
+    }
+    Ok(())
+}
+
+fn set(target: &DeviceSelector, mode: &str) -> Result<(), rgbctl::Error> {
+    let mut registry = DeviceRegistry::discover()?;
+    let applied = registry.apply(target, mode)?;
+    for device in applied {
+        println!(
+            "set: OK ({}={mode}; {}; {})",
+            device.id, device.name, device.location
+        );
+    }
     Ok(())
 }
 
 fn run(command: Command) -> Result<(), rgbctl::Error> {
     match command {
-        Command::Probe { device } => probe(device),
-        Command::Set { device, mode } => set(DeviceMode::new(device, mode)),
-        Command::Apply { target } => set(target),
+        Command::List => list(),
+        Command::Probe { target } => probe(&target),
+        Command::Set { target, mode } => set(&target, &mode),
+        Command::Apply { instance } => set(instance.target(), instance.mode()),
     }
 }
 

@@ -1,39 +1,35 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Driver-agnostic error classification and retry policy for controller access.
+//! Driver-agnostic error classification and retry policy.
 
-use crate::model::DeviceId;
 use std::error::Error as StdError;
 use thiserror::Error as ThisError;
 
 pub(crate) type BoxError = Box<dyn StdError + Send + Sync + 'static>;
 
-/// Stable classification for controller failures.
+/// Stable classification for RGB controller and discovery failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// No allowlisted hardware profile matched this machine and device.
-    UnsupportedHardware,
-    /// Host discovery, transport discovery, or exclusive bus locking failed.
-    Platform,
-    /// Opening the selected hardware driver failed.
-    DriverOpen,
+    /// Bus discovery, permissions, or exclusive bus locking failed.
+    Bus,
+    /// No matching devices were found for the requested selector.
+    NoMatchingDevices,
     /// Hardware verification failed without intentionally changing lighting state.
     Verification,
-    /// The selected driver does not support the requested mode.
+    /// The target device does not support or could not parse the requested mode.
     UnsupportedMode,
-    /// Applying a requested mode failed and may have made partial progress.
+    /// Applying a mode failed and may have left partial state.
     Apply,
 }
 
 impl ErrorKind {
     const fn context(self) -> &'static str {
         match self {
-            Self::UnsupportedHardware => "no allowlisted hardware profile matched",
-            Self::Platform => "platform access failed",
-            Self::DriverOpen => "driver open failed",
-            Self::Verification => "verification failed",
-            Self::UnsupportedMode => "mode is not supported by this hardware",
+            Self::Bus => "bus access failed",
+            Self::NoMatchingDevices => "no matching RGB devices found",
+            Self::Verification => "device verification failed",
+            Self::UnsupportedMode => "unsupported lighting mode",
             Self::Apply => "mode application failed",
         }
     }
@@ -45,15 +41,16 @@ impl ErrorKind {
 pub enum RetryDisposition {
     /// Do not retry automatically.
     Never,
-    /// The failure occurred before controller I/O and may be temporary.
+    /// The failure occurred before hardware I/O and may be temporary.
     AfterDelay,
 }
 
-/// A controller failure with stable classification, retry guidance, and full source chain.
+/// A controller failure with stable classification, target context, retry guidance,
+/// and full underlying source chain.
 #[derive(Debug, ThisError)]
-#[error("device {device_id}: {}", kind.context())]
+#[error("{target}: {}", kind.context())]
 pub struct Error {
-    device_id: DeviceId,
+    target: String,
     kind: ErrorKind,
     retry: RetryDisposition,
     #[source]
@@ -62,31 +59,31 @@ pub struct Error {
 
 impl Error {
     pub(crate) fn new(
-        device_id: DeviceId,
+        target: impl Into<String>,
         kind: ErrorKind,
         retry: RetryDisposition,
         source: impl StdError + Send + Sync + 'static,
     ) -> Self {
-        Self::from_boxed(device_id, kind, retry, Box::new(source))
+        Self::from_boxed(target, kind, retry, Box::new(source))
     }
 
     pub(crate) fn from_boxed(
-        device_id: DeviceId,
+        target: impl Into<String>,
         kind: ErrorKind,
         retry: RetryDisposition,
         source: BoxError,
     ) -> Self {
         Self {
-            device_id,
+            target: target.into(),
             kind,
             retry,
             source,
         }
     }
 
-    /// Returns the logical device associated with the failure.
-    pub const fn device_id(&self) -> DeviceId {
-        self.device_id
+    /// Returns the target selector or device identifier associated with the failure.
+    pub fn target(&self) -> &str {
+        &self.target
     }
 
     /// Returns the stable failure classification.
@@ -94,11 +91,10 @@ impl Error {
         self.kind
     }
 
-    /// Returns the library's conservative automatic-retry recommendation.
+    /// Returns the conservative automatic-retry recommendation.
     ///
-    /// Only explicitly temporary failures before controller I/O are marked
-    /// retryable. Verification and mode-application errors are never marked
-    /// retryable.
+    /// Only explicitly temporary pre-access conditions (such as missing SMBus
+    /// adapters/device nodes or busy `flock`) are marked retryable.
     pub const fn retry_disposition(&self) -> RetryDisposition {
         self.retry
     }
@@ -107,24 +103,22 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::{Error, ErrorKind, RetryDisposition};
-    use crate::model::DeviceId;
     use std::error::Error as StdError;
     use std::io;
 
     #[test]
-    fn preserves_context_retry_policy_and_source_chain() {
-        let inner = io::Error::other("injected failure");
+    fn preserves_target_kind_retry_and_source_chain() {
         let error = Error::new(
-            DeviceId::Dram,
-            ErrorKind::Platform,
+            "dram/0",
+            ErrorKind::Bus,
             RetryDisposition::AfterDelay,
-            inner,
+            io::Error::other("injected failure"),
         );
 
-        assert_eq!(error.device_id(), DeviceId::Dram);
-        assert_eq!(error.kind(), ErrorKind::Platform);
+        assert_eq!(error.target(), "dram/0");
+        assert_eq!(error.kind(), ErrorKind::Bus);
         assert_eq!(error.retry_disposition(), RetryDisposition::AfterDelay);
-        assert_eq!(error.to_string(), "device dram: platform access failed");
+        assert_eq!(error.to_string(), "dram/0: bus access failed");
         assert_eq!(error.source().unwrap().to_string(), "injected failure");
     }
 }

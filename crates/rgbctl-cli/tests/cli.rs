@@ -24,21 +24,21 @@ fn malformed_systemd_instance_exits_two_before_hardware_access() {
     let output = rgbctl(&["apply", "dram+off"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("expected DEVICE:MODE"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("expected TARGET:MODE"));
 }
 
 #[test]
-fn unsupported_device_exits_two_before_hardware_access() {
-    let output = rgbctl(&["probe", "gpu"]);
+fn unsupported_target_exits_two_before_hardware_access() {
+    let output = rgbctl(&["probe", "unknown"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported device"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported device target"));
 }
 
 #[test]
-fn unsupported_mode_exits_two_before_hardware_access() {
-    let output = rgbctl(&["set", "dram", "on"]);
+fn instance_target_with_colon_exits_two_before_hardware_access() {
+    let output = rgbctl(&["probe", "dram:0"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported mode"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("must not contain ':'"));
 }

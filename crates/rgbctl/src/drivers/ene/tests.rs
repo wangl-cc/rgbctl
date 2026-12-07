@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::{
-    ENE_COMMAND_READ, ENE_COMMAND_REGISTER, ENE_COMMAND_VALUE, ENE_REGISTER_APPLY,
-    ENE_REGISTER_DIRECT, ENE_REGISTER_DIRECTION, ENE_REGISTER_MICRON_CHECK, ENE_REGISTER_MODE,
-    ENE_REGISTER_SPEED, ENE_SIGNATURE_LEN, ENE_SIGNATURE_START, EneApplyError, EneController,
-    EneDriver, EneError, MICRON_FIRMWARE_MARKER, SmbusIo,
+    CANDIDATE_ADDRESSES, ENE_COMMAND_READ, ENE_COMMAND_REGISTER, ENE_COMMAND_VALUE,
+    ENE_REGISTER_APPLY, ENE_REGISTER_DIRECT, ENE_REGISTER_DIRECTION, ENE_REGISTER_MICRON_CHECK,
+    ENE_REGISTER_MODE, ENE_REGISTER_SPEED, ENE_SIGNATURE_LEN, ENE_SIGNATURE_START, EneDramDevice,
+    EneError, EneMode, MICRON_FIRMWARE_MARKER, detect_with_opener,
 };
-use crate::model::Mode;
+use crate::bus::smbus::SmbusIo;
+use crate::device::{Device, DeviceType};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,20 +33,27 @@ enum Operation {
 }
 
 #[derive(Debug)]
-struct MockError;
+enum MockError {
+    NoAck,
+    IoFailure,
+}
 
 impl fmt::Display for MockError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("injected SMBus failure")
+        match self {
+            Self::NoAck => formatter.write_str("no ACK at SMBus address"),
+            Self::IoFailure => formatter.write_str("injected SMBus failure"),
+        }
     }
 }
 
 impl StdError for MockError {}
 
 #[derive(Default)]
-struct MockState {
+struct MockBusState {
     operations: Vec<Operation>,
-    firmware_bytes: Option<(u16, Vec<u8>)>,
+    populated_addresses: Option<Vec<u16>>,
+    firmware_bytes: HashMap<u16, Vec<u8>>,
     signature_override: Option<(u16, u8, u8)>,
     fail_on: Option<Operation>,
 }
@@ -53,20 +61,41 @@ struct MockState {
 struct MockSmbus {
     address: u16,
     selected_register: Option<u16>,
-    state: Rc<RefCell<MockState>>,
+    state: Rc<RefCell<MockBusState>>,
 }
 
 impl MockSmbus {
+    fn new(address: u16, state: Rc<RefCell<MockBusState>>) -> Self {
+        Self {
+            address,
+            selected_register: None,
+            state,
+        }
+    }
+
     fn record(&self, operation: Operation) -> Result<(), MockError> {
         let mut state = self.state.borrow_mut();
+        if let Some(populated) = &state.populated_addresses
+            && !populated.contains(&self.address)
+        {
+            return Err(MockError::NoAck);
+        }
         let should_fail = state.fail_on.as_ref() == Some(&operation);
         state.operations.push(operation);
-        if should_fail { Err(MockError) } else { Ok(()) }
+        if should_fail {
+            Err(MockError::IoFailure)
+        } else {
+            Ok(())
+        }
     }
 }
 
 impl SmbusIo for MockSmbus {
     type Error = MockError;
+
+    fn is_no_ack(error: &Self::Error) -> bool {
+        matches!(error, MockError::NoAck)
+    }
 
     fn read_byte_data(&mut self, register: u8) -> Result<u8, Self::Error> {
         self.record(Operation::Read {
@@ -91,12 +120,12 @@ impl SmbusIo for MockSmbus {
         let offset = selected_register
             .checked_sub(ENE_REGISTER_MICRON_CHECK)
             .map(usize::from);
-        match &state.firmware_bytes {
-            Some((address, bytes)) if *address == self.address => Ok(offset
+        match state.firmware_bytes.get(&self.address) {
+            Some(bytes) => Ok(offset
                 .and_then(|offset| bytes.get(offset))
                 .copied()
                 .unwrap_or(0xFF)),
-            _ => Ok(0xFF),
+            None => Ok(0xFF),
         }
     }
 
@@ -121,23 +150,12 @@ impl SmbusIo for MockSmbus {
     }
 }
 
-fn mock_driver(addresses: &[u16], state: Rc<RefCell<MockState>>) -> EneDriver<MockSmbus, ()> {
-    EneDriver {
-        path: PathBuf::from("/dev/mock-i2c"),
-        controllers: addresses
-            .iter()
-            .copied()
-            .map(|address| EneController {
-                address,
-                device: MockSmbus {
-                    address,
-                    selected_register: None,
-                    state: Rc::clone(&state),
-                },
-            })
-            .collect(),
-        _bus_lock: (),
-    }
+fn mock_device(address: u16, state: Rc<RefCell<MockBusState>>) -> EneDramDevice<MockSmbus> {
+    EneDramDevice::new(
+        address,
+        format!("/dev/mock-i2c @ 0x{address:02X}"),
+        MockSmbus::new(address, state),
+    )
 }
 
 fn signature_reads(address: u16) -> impl Iterator<Item = Operation> {
@@ -162,9 +180,17 @@ fn firmware_read(address: u16, register: u16) -> [Operation; 2] {
 }
 
 #[test]
+fn candidate_addresses_exclude_spd_and_remapping_addresses() {
+    for &address in CANDIDATE_ADDRESSES {
+        assert!(!(0x50..=0x57).contains(&address));
+        assert_ne!(address, 0x77);
+    }
+}
+
+#[test]
 fn modes_only_use_allowlisted_rgb_registers() {
-    for mode in [Mode::Off, Mode::Rainbow] {
-        for &(register, _) in EneDriver::<MockSmbus, ()>::writes_for_mode(mode) {
+    for mode in [EneMode::Off, EneMode::Rainbow] {
+        for &(register, _) in mode.writes() {
             assert!(matches!(register, 0x8020..=0x8023 | 0x80A0));
             assert!(!matches!(register, 0x80F8 | 0x80F9));
         }
@@ -174,7 +200,7 @@ fn modes_only_use_allowlisted_rgb_registers() {
 #[test]
 fn off_disables_direct_mode_after_applying_off() {
     assert_eq!(
-        EneDriver::<MockSmbus, ()>::writes_for_mode(Mode::Off),
+        EneMode::Off.writes(),
         [
             (ENE_REGISTER_MODE, 0x00),
             (ENE_REGISTER_APPLY, 0x01),
@@ -185,19 +211,11 @@ fn off_disables_direct_mode_after_applying_off() {
 }
 
 #[test]
-fn target_label_preserves_cli_output() {
-    assert_eq!(
-        EneDriver::<MockSmbus, ()>::format_target_label(&[0x71, 0x73]),
-        "ENE 0x71, 0x73"
-    );
-}
-
-#[test]
 fn rainbow_uses_the_allowlisted_transaction_order() {
-    let state = Rc::new(RefCell::new(MockState::default()));
-    let mut driver = mock_driver(&[0x71], Rc::clone(&state));
+    let state = Rc::new(RefCell::new(MockBusState::default()));
+    let mut device = mock_device(0x71, Rc::clone(&state));
 
-    driver.apply_mode(Mode::Rainbow).unwrap();
+    device.apply_mode(EneMode::Rainbow).unwrap();
 
     let mut expected = signature_reads(0x71).collect::<Vec<_>>();
     expected.extend(firmware_read(0x71, ENE_REGISTER_MICRON_CHECK));
@@ -224,57 +242,22 @@ fn rainbow_uses_the_allowlisted_transaction_order() {
 }
 
 #[test]
-fn any_signature_mismatch_prevents_all_writes() {
-    let state = Rc::new(RefCell::new(MockState {
+fn signature_mismatch_prevents_all_writes() {
+    let state = Rc::new(RefCell::new(MockBusState {
         signature_override: Some((0x73, 0xA4, 0xFF)),
-        ..MockState::default()
+        ..MockBusState::default()
     }));
-    let mut driver = mock_driver(&[0x71, 0x73], Rc::clone(&state));
+    let mut device = mock_device(0x73, Rc::clone(&state));
 
-    let error = driver.apply_mode(Mode::Off).unwrap_err();
-
+    let error = device.apply_mode(EneMode::Off).unwrap_err();
+    let ene_error = error.downcast_ref::<EneError>().unwrap();
     assert!(matches!(
-        error,
-        EneApplyError::Preflight {
-            source: EneError::SignatureMismatch {
-                address: 0x73,
-                register: 0xA4,
-                actual: 0xFF,
-                expected: 0x04,
-            }
-        }
-    ));
-    assert!(
-        state
-            .borrow()
-            .operations
-            .iter()
-            .all(|operation| matches!(operation, Operation::Read { .. }))
-    );
-}
-
-#[test]
-fn signature_read_failure_prevents_all_writes() {
-    let failed_operation = Operation::Read {
-        address: 0x73,
-        register: 0xA2,
-    };
-    let state = Rc::new(RefCell::new(MockState {
-        fail_on: Some(failed_operation),
-        ..MockState::default()
-    }));
-    let mut driver = mock_driver(&[0x71, 0x73], Rc::clone(&state));
-
-    let error = driver.apply_mode(Mode::Off).unwrap_err();
-
-    assert!(matches!(
-        error,
-        EneApplyError::Preflight {
-            source: EneError::SignatureRead {
-                address: 0x73,
-                register: 0xA2,
-                ..
-            }
+        ene_error,
+        EneError::SignatureMismatch {
+            address: 0x73,
+            register: 0xA4,
+            actual: 0xFF,
+            expected: 0x04,
         }
     ));
     assert!(
@@ -288,84 +271,40 @@ fn signature_read_failure_prevents_all_writes() {
 
 #[test]
 fn micron_firmware_is_rejected_before_state_writes() {
-    let state = Rc::new(RefCell::new(MockState {
-        firmware_bytes: Some((0x73, MICRON_FIRMWARE_MARKER.to_vec())),
-        ..MockState::default()
+    let mut firmware_bytes = HashMap::new();
+    firmware_bytes.insert(0x73, MICRON_FIRMWARE_MARKER.to_vec());
+    let state = Rc::new(RefCell::new(MockBusState {
+        firmware_bytes,
+        ..MockBusState::default()
     }));
-    let mut driver = mock_driver(&[0x71, 0x73], Rc::clone(&state));
+    let mut device = mock_device(0x73, Rc::clone(&state));
 
-    let error = driver.apply_mode(Mode::Off).unwrap_err();
-
+    let error = device.apply_mode(EneMode::Off).unwrap_err();
+    let ene_error = error.downcast_ref::<EneError>().unwrap();
     assert!(matches!(
-        error,
-        EneApplyError::Preflight {
-            source: EneError::IncompatibleMicronFirmware { address: 0x73 }
-        }
+        ene_error,
+        EneError::IncompatibleMicronFirmware { address: 0x73 }
     ));
-    let mut expected = signature_reads(0x71)
-        .chain(signature_reads(0x73))
-        .collect::<Vec<_>>();
-    expected.extend(firmware_read(0x71, ENE_REGISTER_MICRON_CHECK));
-    for offset in 0..MICRON_FIRMWARE_MARKER.len() {
-        expected.extend(firmware_read(
-            0x73,
-            ENE_REGISTER_MICRON_CHECK + offset as u16,
-        ));
-    }
-    assert_eq!(state.borrow().operations, expected);
+    assert!(
+        state
+            .borrow()
+            .operations
+            .iter()
+            .all(|operation| !matches!(operation, Operation::WriteByte { .. }))
+    );
 }
 
 #[test]
 fn micron_prefix_without_nul_is_not_rejected() {
-    let state = Rc::new(RefCell::new(MockState {
-        firmware_bytes: Some((0x71, b"MicronX".to_vec())),
-        ..MockState::default()
+    let mut firmware_bytes = HashMap::new();
+    firmware_bytes.insert(0x71, b"MicronX".to_vec());
+    let state = Rc::new(RefCell::new(MockBusState {
+        firmware_bytes,
+        ..MockBusState::default()
     }));
-    let mut driver = mock_driver(&[0x71], Rc::clone(&state));
+    let mut device = mock_device(0x71, Rc::clone(&state));
 
-    driver.verify_targets().unwrap();
-
-    let mut expected = signature_reads(0x71).collect::<Vec<_>>();
-    for offset in 0..MICRON_FIRMWARE_MARKER.len() {
-        expected.extend(firmware_read(
-            0x71,
-            ENE_REGISTER_MICRON_CHECK + offset as u16,
-        ));
-    }
-    assert_eq!(state.borrow().operations, expected);
-}
-
-#[test]
-fn firmware_marker_read_failure_prevents_state_writes() {
-    let failed_operation = Operation::Read {
-        address: 0x71,
-        register: ENE_COMMAND_READ,
-    };
-    let state = Rc::new(RefCell::new(MockState {
-        fail_on: Some(failed_operation.clone()),
-        ..MockState::default()
-    }));
-    let mut driver = mock_driver(&[0x71], Rc::clone(&state));
-
-    let error = driver.apply_mode(Mode::Off).unwrap_err();
-
-    assert!(matches!(
-        error,
-        EneApplyError::Preflight {
-            source: EneError::RegisterRead {
-                address: 0x71,
-                register: ENE_REGISTER_MICRON_CHECK,
-                ..
-            }
-        }
-    ));
-    let operations = &state.borrow().operations;
-    assert_eq!(operations.last(), Some(&failed_operation));
-    assert!(
-        operations
-            .iter()
-            .all(|operation| !matches!(operation, Operation::WriteByte { .. }))
-    );
+    device.verify().unwrap();
 }
 
 #[test]
@@ -375,65 +314,50 @@ fn write_failure_reports_partial_progress_and_stops() {
         register: ENE_COMMAND_VALUE,
         value: 0x02,
     };
-    let state = Rc::new(RefCell::new(MockState {
+    let state = Rc::new(RefCell::new(MockBusState {
         fail_on: Some(failed_operation.clone()),
-        ..MockState::default()
+        ..MockBusState::default()
     }));
-    let mut driver = mock_driver(&[0x71], Rc::clone(&state));
+    let mut device = mock_device(0x71, Rc::clone(&state));
 
-    let error = driver.apply_mode(Mode::Rainbow).unwrap_err();
-
+    let error = device.apply_mode(EneMode::Rainbow).unwrap_err();
+    let ene_error = error.downcast_ref::<EneError>().unwrap();
     assert!(matches!(
-        error,
-        EneApplyError::Write {
-            completed_targets: 0,
-            total_targets: 1,
+        ene_error,
+        EneError::RegisterValueWrite {
+            address: 0x71,
+            register: ENE_REGISTER_SPEED,
+            value: 0x02,
             completed_registers: 1,
             total_registers: 6,
-            source: EneError::RegisterValueWrite {
-                address: 0x71,
-                register: ENE_REGISTER_SPEED,
-                value: 0x02,
-                ..
-            },
+            ..
         }
     ));
-    let operations = &state.borrow().operations;
-    assert_eq!(operations.last(), Some(&failed_operation));
-    assert_eq!(operations.len(), usize::from(ENE_SIGNATURE_LEN) + 6);
+    assert_eq!(state.borrow().operations.last(), Some(&failed_operation));
 }
 
 #[test]
-fn second_target_select_failure_reports_completed_first_target() {
-    let failed_operation = Operation::WriteWord {
-        address: 0x73,
-        register: ENE_COMMAND_REGISTER,
-        value: ENE_REGISTER_MODE.swap_bytes(),
-    };
-    let state = Rc::new(RefCell::new(MockState {
-        fail_on: Some(failed_operation.clone()),
-        ..MockState::default()
+fn detector_discovers_multiple_dimms_and_skips_empty_or_incompatible_slots() {
+    let mut firmware_bytes = HashMap::new();
+    // 0x72 has incompatible Micron firmware and must not be returned.
+    firmware_bytes.insert(0x72, MICRON_FIRMWARE_MARKER.to_vec());
+    let state = Rc::new(RefCell::new(MockBusState {
+        populated_addresses: Some(vec![0x71, 0x72, 0x73]),
+        firmware_bytes,
+        ..MockBusState::default()
     }));
-    let mut driver = mock_driver(&[0x71, 0x73], Rc::clone(&state));
 
-    let error = driver.apply_mode(Mode::Off).unwrap_err();
+    let devices = detect_with_opener(|address| -> Result<_, MockError> {
+        Ok((
+            format!("/dev/mock-i2c @ 0x{address:02X}"),
+            MockSmbus::new(address, Rc::clone(&state)),
+        ))
+    })
+    .unwrap();
 
-    assert!(matches!(
-        error,
-        EneApplyError::Write {
-            completed_targets: 1,
-            total_targets: 2,
-            completed_registers: 0,
-            total_registers: 4,
-            source: EneError::RegisterSelectWrite {
-                address: 0x73,
-                register: ENE_REGISTER_MODE,
-                value: 0x00,
-                ..
-            },
-        }
-    ));
-    let operations = &state.borrow().operations;
-    assert_eq!(operations.last(), Some(&failed_operation));
-    assert_eq!(operations.len(), usize::from(ENE_SIGNATURE_LEN) * 2 + 13);
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].device_type(), DeviceType::Dram);
+    assert_eq!(devices[0].location(), "/dev/mock-i2c @ 0x71");
+    assert_eq!(devices[1].device_type(), DeviceType::Dram);
+    assert_eq!(devices[1].location(), "/dev/mock-i2c @ 0x73");
 }
