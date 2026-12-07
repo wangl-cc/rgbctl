@@ -31,14 +31,14 @@ Verify matching devices without changing lighting state:
 
 ```bash
 sudo rgbctl probe dram
-sudo rgbctl probe dram/0
+sudo rgbctl probe dram/1
 ```
 
 Apply a lighting mode to all devices of a type or to a single instance:
 
 ```bash
 sudo rgbctl set dram off
-sudo rgbctl set dram/0 rainbow
+sudo rgbctl set dram/1 rainbow
 sudo rgbctl set all off
 ```
 
@@ -46,7 +46,7 @@ Apply using the `TARGET:MODE` syntax (primarily used by the `systemd` template u
 
 ```bash
 sudo rgbctl apply dram:off
-sudo rgbctl apply dram/0:rainbow
+sudo rgbctl apply dram/1:rainbow
 ```
 
 `rgbctl` exits immediately after the operation; it does not run as a daemon, monitor devices, or persist lighting state to controller NVM.

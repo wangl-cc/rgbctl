@@ -14,6 +14,7 @@ struct FakeModeError(String);
 #[derive(Debug)]
 enum FakeMode {
     Off,
+    Pulse,
 }
 
 impl std::str::FromStr for FakeMode {
@@ -22,7 +23,25 @@ impl std::str::FromStr for FakeMode {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "off" => Ok(Self::Off),
+            "pulse" => Ok(Self::Pulse),
             _ => Err(FakeModeError(value.to_owned())),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("unsupported off-only mode {0:?}")]
+struct OffOnlyModeError(String);
+
+struct OffOnlyMode;
+
+impl std::str::FromStr for OffOnlyMode {
+    type Err = OffOnlyModeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "off" => Ok(Self),
+            _ => Err(OffOnlyModeError(value.to_owned())),
         }
     }
 }
@@ -33,6 +52,7 @@ struct FakeVerifyError;
 
 struct FakeDevice {
     device_type: DeviceType,
+    id_suffix: &'static str,
     location: &'static str,
     fail_verify: bool,
     applied: Rc<RefCell<Vec<String>>>,
@@ -46,6 +66,10 @@ impl Device for FakeDevice {
         self.device_type
     }
 
+    fn id_suffix(&self) -> String {
+        self.id_suffix.to_owned()
+    }
+
     fn name(&self) -> &str {
         "Fake Device"
     }
@@ -55,10 +79,16 @@ impl Device for FakeDevice {
     }
 
     fn supported_modes(&self) -> &'static [ModeInfo] {
-        &[ModeInfo {
-            name: "off",
-            description: "Off",
-        }]
+        &[
+            ModeInfo {
+                name: "off",
+                description: "Off",
+            },
+            ModeInfo {
+                name: "pulse",
+                description: "Pulse",
+            },
+        ]
     }
 
     fn verify(&mut self) -> Result<(), BoxError> {
@@ -75,15 +105,61 @@ impl Device for FakeDevice {
     }
 }
 
+struct OffOnlyDevice {
+    id_suffix: &'static str,
+    location: &'static str,
+    applied: Rc<RefCell<Vec<String>>>,
+}
+
+impl Device for OffOnlyDevice {
+    type Mode = OffOnlyMode;
+    type ModeError = OffOnlyModeError;
+
+    fn device_type(&self) -> DeviceType {
+        DeviceType::Dram
+    }
+
+    fn id_suffix(&self) -> String {
+        self.id_suffix.to_owned()
+    }
+
+    fn name(&self) -> &str {
+        "Off-only Device"
+    }
+
+    fn location(&self) -> &str {
+        self.location
+    }
+
+    fn supported_modes(&self) -> &'static [ModeInfo] {
+        &[ModeInfo {
+            name: "off",
+            description: "Off",
+        }]
+    }
+
+    fn verify(&mut self) -> Result<(), BoxError> {
+        Ok(())
+    }
+
+    fn apply_mode(&mut self, _mode: Self::Mode) -> Result<(), BoxError> {
+        self.applied.borrow_mut().push(self.location.to_owned());
+        Ok(())
+    }
+}
+
 #[test]
 fn parses_type_instance_and_all_selectors() {
     assert_eq!("all".parse(), Ok(DeviceSelector::All));
     assert_eq!("dram".parse(), Ok(DeviceSelector::Type(DeviceType::Dram)));
     assert_eq!(
-        "dram/0".parse(),
-        Ok(DeviceSelector::Id("dram/0".to_owned()))
+        "dram/1".parse(),
+        Ok(DeviceSelector::Id("dram/1".to_owned()))
     );
-    assert_eq!("gpu/1".parse(), Ok(DeviceSelector::Id("gpu/1".to_owned())));
+    assert_eq!(
+        "dram/3".parse(),
+        Ok(DeviceSelector::Id("dram/3".to_owned()))
+    );
 }
 
 #[test]
@@ -93,7 +169,7 @@ fn rejects_invalid_or_colon_selectors() {
         Err(ParseDeviceSelectorError::Empty)
     );
     assert!(matches!(
-        "dram:0".parse::<DeviceSelector>(),
+        "dram:1".parse::<DeviceSelector>(),
         Err(ParseDeviceSelectorError::ContainsColon(_))
     ));
     assert!(matches!(
@@ -105,29 +181,32 @@ fn rejects_invalid_or_colon_selectors() {
         Err(ParseDeviceSelectorError::Invalid(_))
     ));
     assert!(matches!(
-        "dram/abc".parse::<DeviceSelector>(),
+        "dram/1/2".parse::<DeviceSelector>(),
         Err(ParseDeviceSelectorError::Invalid(_))
     ));
 }
 
 #[test]
-fn assigns_per_type_ids_and_supports_type_and_instance_selection() {
+fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
     let applied = Rc::new(RefCell::new(Vec::new()));
     let mut registry = DeviceRegistry::from_devices(vec![
         Box::new(FakeDevice {
             device_type: DeviceType::Dram,
-            location: "slot-0",
+            id_suffix: "1",
+            location: "0x71",
             fail_verify: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(FakeDevice {
             device_type: DeviceType::Dram,
-            location: "slot-1",
+            id_suffix: "3",
+            location: "0x73",
             fail_verify: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(FakeDevice {
             device_type: DeviceType::Gpu,
+            id_suffix: "0",
             location: "pci-0",
             fail_verify: false,
             applied: Rc::clone(&applied),
@@ -135,22 +214,22 @@ fn assigns_per_type_ids_and_supports_type_and_instance_selection() {
     ]);
 
     let summaries = registry.summaries();
-    assert_eq!(summaries[0].id, "dram/0");
-    assert_eq!(summaries[1].id, "dram/1");
+    assert_eq!(summaries[0].id, "dram/1");
+    assert_eq!(summaries[1].id, "dram/3");
     assert_eq!(summaries[2].id, "gpu/0");
 
     let one = registry
-        .apply(&DeviceSelector::Id("dram/1".to_owned()), "off")
+        .apply(&DeviceSelector::Id("dram/3".to_owned()), "off")
         .unwrap();
     assert_eq!(one.len(), 1);
-    assert_eq!(*applied.borrow(), vec!["slot-1"]);
+    assert_eq!(*applied.borrow(), vec!["0x73"]);
 
     applied.borrow_mut().clear();
     let all_dram = registry
         .apply(&DeviceSelector::Type(DeviceType::Dram), "off")
         .unwrap();
     assert_eq!(all_dram.len(), 2);
-    assert_eq!(*applied.borrow(), vec!["slot-0", "slot-1"]);
+    assert_eq!(*applied.borrow(), vec!["0x71", "0x73"]);
 }
 
 #[test]
@@ -159,13 +238,15 @@ fn preflight_failure_on_second_device_prevents_all_writes() {
     let mut registry = DeviceRegistry::from_devices(vec![
         Box::new(FakeDevice {
             device_type: DeviceType::Dram,
-            location: "slot-0",
+            id_suffix: "1",
+            location: "0x71",
             fail_verify: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(FakeDevice {
             device_type: DeviceType::Dram,
-            location: "slot-1",
+            id_suffix: "3",
+            location: "0x73",
             fail_verify: true,
             applied: Rc::clone(&applied),
         }),
@@ -175,22 +256,35 @@ fn preflight_failure_on_second_device_prevents_all_writes() {
         .apply(&DeviceSelector::Type(DeviceType::Dram), "off")
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Verification);
-    assert_eq!(error.target(), "dram/1");
+    assert_eq!(error.target(), "dram/3");
     assert!(applied.borrow().is_empty());
 }
 
 #[test]
-fn rejects_unsupported_mode_via_device_mode_parser() {
+fn mixed_mode_support_rejects_before_writing_earlier_devices() {
     let applied = Rc::new(RefCell::new(Vec::new()));
-    let mut registry = DeviceRegistry::from_devices(vec![Box::new(FakeDevice {
-        device_type: DeviceType::Dram,
-        location: "slot-0",
-        fail_verify: false,
-        applied,
-    })]);
+    let mut registry = DeviceRegistry::from_devices(vec![
+        Box::new(FakeDevice {
+            device_type: DeviceType::Dram,
+            id_suffix: "1",
+            location: "0x71",
+            fail_verify: false,
+            applied: Rc::clone(&applied),
+        }),
+        Box::new(OffOnlyDevice {
+            id_suffix: "3",
+            location: "0x73",
+            applied: Rc::clone(&applied),
+        }),
+    ]);
 
     let error = registry
-        .apply(&DeviceSelector::Type(DeviceType::Dram), "rainbow")
+        .apply(&DeviceSelector::Type(DeviceType::Dram), "pulse")
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedMode);
+    assert_eq!(error.target(), "dram/3");
+    assert!(
+        applied.borrow().is_empty(),
+        "dram/1 must not be written when dram/3 does not support the mode"
+    );
 }

@@ -3,9 +3,10 @@
 //! Core device abstraction modeled after OpenRGB's `RGBController`.
 //!
 //! Each physical controller implements [`Device`] with its own associated
-//! [`Device::Mode`] type and declares a [`DeviceType`]. [`DynDevice`] provides
-//! object-safe erasure via a blanket implementation so heterogeneous devices
-//! discovered at runtime can live in a single registry.
+//! [`Device::Mode`] type and declares a [`DeviceType`] plus a stable,
+//! hardware-derived [`Device::id_suffix`]. [`DynDevice`] provides object-safe
+//! erasure via a blanket implementation so heterogeneous devices discovered at
+//! runtime can live in a single registry.
 
 use crate::error::BoxError;
 use std::error::Error as StdError;
@@ -83,6 +84,11 @@ pub trait Device {
     /// Hardware category of this device.
     fn device_type(&self) -> DeviceType;
 
+    /// Stable, hardware-derived suffix (such as DIMM slot index `"1"` / `"3"`
+    /// or PCI BDF `"0000:01:00.0"`) combined with [`DeviceType`] to form the
+    /// instance ID (e.g. `"dram/1"`).
+    fn id_suffix(&self) -> String;
+
     /// Human-readable device name (e.g. `"ENE DRAM SMBus Controller"`).
     fn name(&self) -> &str;
 
@@ -115,6 +121,8 @@ pub enum DynApplyError {
 pub trait DynDevice {
     /// Hardware category of this device.
     fn device_type(&self) -> DeviceType;
+    /// Stable hardware-derived instance suffix.
+    fn id_suffix(&self) -> String;
     /// Human-readable device name.
     fn name(&self) -> &str;
     /// Transport location string.
@@ -123,6 +131,8 @@ pub trait DynDevice {
     fn supported_modes(&self) -> &'static [ModeInfo];
     /// Verifies device compatibility without changing lighting state.
     fn verify(&mut self) -> Result<(), BoxError>;
+    /// Parses `mode` with the device's `Mode` type without touching hardware.
+    fn validate_mode(&self, mode: &str) -> Result<(), BoxError>;
     /// Parses a mode string using the device's own `Mode` type and applies it.
     fn apply_mode_str(&mut self, mode: &str) -> Result<(), DynApplyError>;
 }
@@ -130,6 +140,10 @@ pub trait DynDevice {
 impl<D: Device> DynDevice for D {
     fn device_type(&self) -> DeviceType {
         Device::device_type(self)
+    }
+
+    fn id_suffix(&self) -> String {
+        Device::id_suffix(self)
     }
 
     fn name(&self) -> &str {
@@ -146,6 +160,12 @@ impl<D: Device> DynDevice for D {
 
     fn verify(&mut self) -> Result<(), BoxError> {
         Device::verify(self)
+    }
+
+    fn validate_mode(&self, mode: &str) -> Result<(), BoxError> {
+        mode.parse::<D::Mode>()
+            .map(|_| ())
+            .map_err(|error| Box::new(error) as BoxError)
     }
 
     fn apply_mode_str(&mut self, mode: &str) -> Result<(), DynApplyError> {

@@ -12,14 +12,14 @@ use std::str::FromStr;
 use thiserror::Error;
 
 /// Target selector matching either all devices of a [`DeviceType`] (e.g. `"dram"`),
-/// a single instance ID (e.g. `"dram/0"`), or `"all"`.
+/// a single instance ID (e.g. `"dram/1"`), or `"all"`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeviceSelector {
     /// Select every discovered device.
     All,
     /// Select every discovered device of a given [`DeviceType`].
     Type(DeviceType),
-    /// Select one specific discovered device by instance ID (e.g. `"dram/0"`).
+    /// Select one specific discovered device by instance ID (e.g. `"dram/1"`).
     Id(String),
 }
 
@@ -50,11 +50,11 @@ pub enum ParseDeviceSelectorError {
     #[error("device target cannot be empty")]
     Empty,
     /// The selector contains `:` which conflicts with `TARGET:MODE` syntax.
-    #[error("device target {0:?} must not contain ':' (use '/' for instance IDs, e.g. dram/0)")]
+    #[error("device target {0:?} must not contain ':' (use '/' for instance IDs, e.g. dram/1)")]
     ContainsColon(String),
-    /// The selector did not match a known device type or `TYPE/INDEX` instance ID.
+    /// The selector did not match a known device type or `TYPE/SUFFIX` instance ID.
     #[error(
-        "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram/0)"
+        "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram/1)"
     )]
     Invalid(String),
 }
@@ -75,11 +75,8 @@ impl FromStr for DeviceSelector {
         if let Ok(device_type) = value.parse::<DeviceType>() {
             return Ok(Self::Type(device_type));
         }
-        if let Some((prefix, index)) = value.split_once('/') {
-            if prefix.parse::<DeviceType>().is_ok()
-                && !index.is_empty()
-                && index.chars().all(|ch| ch.is_ascii_digit())
-            {
+        if let Some((prefix, suffix)) = value.split_once('/') {
+            if prefix.parse::<DeviceType>().is_ok() && !suffix.is_empty() && !suffix.contains('/') {
                 return Ok(Self::Id(value.to_owned()));
             }
         }
@@ -90,7 +87,7 @@ impl FromStr for DeviceSelector {
 /// Immutable metadata snapshot for one discovered RGB device.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceSummary {
-    /// Registry-assigned instance ID (e.g. `"dram/0"`).
+    /// Registry-assigned instance ID derived from device type and hardware slot (e.g. `"dram/1"`).
     pub id: String,
     /// Hardware category of the device.
     pub device_type: DeviceType,
@@ -154,14 +151,18 @@ impl DeviceRegistry {
     }
 
     pub(crate) fn from_devices(devices: Vec<Box<dyn DynDevice>>) -> Self {
-        let mut type_counts: HashMap<DeviceType, usize> = HashMap::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
         let entries = devices
             .into_iter()
             .map(|device| {
-                let device_type = device.device_type();
-                let index = type_counts.entry(device_type).or_insert(0);
-                let id = format!("{device_type}/{index}");
-                *index += 1;
+                let base_id = format!("{}/{}", device.device_type(), device.id_suffix());
+                let count = seen.entry(base_id.clone()).or_insert(0);
+                let id = if *count == 0 {
+                    base_id
+                } else {
+                    format!("{base_id}#{count}")
+                };
+                *count += 1;
                 DeviceEntry { id, device }
             })
             .collect();
@@ -217,7 +218,8 @@ impl DeviceRegistry {
         Ok(verified)
     }
 
-    /// Verifies all matching devices (preflight), then applies `mode` to each one.
+    /// Verifies mode support and hardware preflight across all matching devices,
+    /// then applies `mode` to each one.
     pub fn apply(
         &mut self,
         selector: &DeviceSelector,
@@ -225,9 +227,19 @@ impl DeviceRegistry {
     ) -> Result<Vec<DeviceSummary>, Error> {
         let indices = self.matching_indices(selector)?;
 
-        // Preflight verification across every selected target before any write.
+        // Preflight mode parsing and hardware verification across every selected
+        // target before issuing any write (prevents partial updates when mixed
+        // devices support different modes).
         for &index in &indices {
             let entry = &mut self.entries[index];
+            entry.device.validate_mode(mode).map_err(|source| {
+                Error::from_boxed(
+                    entry.id.as_str(),
+                    ErrorKind::UnsupportedMode,
+                    RetryDisposition::Never,
+                    source,
+                )
+            })?;
             entry.device.verify().map_err(|source| {
                 Error::from_boxed(
                     entry.id.as_str(),

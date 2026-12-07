@@ -356,7 +356,9 @@ fn detector_discovers_multiple_dimms_and_skips_empty_or_incompatible_slots() {
 
     assert_eq!(devices.len(), 2);
     assert_eq!(devices[0].device_type(), DeviceType::Dram);
+    assert_eq!(devices[0].id_suffix(), "1");
     assert_eq!(devices[0].location(), "/dev/mock-i2c @ 0x71");
     assert_eq!(devices[1].device_type(), DeviceType::Dram);
+    assert_eq!(devices[1].id_suffix(), "3");
     assert_eq!(devices[1].location(), "/dev/mock-i2c @ 0x73");
 }

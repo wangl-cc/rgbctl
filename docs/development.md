@@ -33,10 +33,10 @@ crates/
 1. **Shared Bus Layer (`bus::smbus`)**: Like OpenRGB's `i2c_smbus_interface`, `bus::smbus` owns sysfs adapter discovery, cooperative `flock` locking (`Rc<BusLock>` shared across all DIMMs on the same physical bus), and the `SmbusIo` trait.
 2. **Per-Device `Device` Trait & Associated `Mode` (`device`)**:
    - `DeviceType` (`dram`, `motherboard`, `gpu`, `led-strip`) classifies hardware categories rather than pretending a category is a unique ID.
-   - Each physical controller implements `Device` with its own `type Mode: FromStr` and `supported_modes()`. Modes are owned by the device rather than a global enum.
+   - Each physical controller implements `Device` with its own `type Mode: FromStr`, `supported_modes()`, and a stable hardware-derived `id_suffix()` (for ENE DRAM: `address - 0x70`, yielding `dram/1` and `dram/3` so adding or removing other DIMMs never shifts IDs).
    - `DynDevice` has a blanket `impl<D: Device> DynDevice for D`, letting `DeviceRegistry` store heterogeneous devices without wrapper boilerplate.
 3. **Protocol Detectors & Drivers (`drivers`)**: Each driver module provides a detector that probes safe candidate addresses on a shared bus and returns individual `Box<dyn DynDevice>` instances.
-4. **Registry Orchestration (`registry`)**: `DeviceRegistry::discover()` collects devices, assigns deterministic per-type IDs (`dram/0`, `dram/1`, ...), parses `DeviceSelector` targets (`dram`, `dram/0`, `all`), and runs `verify()` across **all** selected devices (preflight) before issuing any writes.
+4. **Registry Orchestration (`registry`)**: `DeviceRegistry::discover()` collects devices, builds `<device_type>/<id_suffix>` IDs, parses `DeviceSelector` targets (`dram`, `dram/1`, `all`), and validates both `validate_mode()` and `verify()` across **all** selected devices (preflight) before issuing any writes.
 
 ## Supported buses and hardware
 

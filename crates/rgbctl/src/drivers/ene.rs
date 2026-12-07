@@ -19,6 +19,10 @@ use std::fmt;
 use std::str::FromStr;
 use thiserror::Error;
 
+/// Base SMBus address for ENE DRAM controllers; `address - ENE_BASE_ADDRESS`
+/// yields the stable physical DIMM slot index (`0x70` -> `0`, `0x71` -> `1`, etc.).
+const ENE_BASE_ADDRESS: u16 = 0x70;
+
 /// Candidate ENE SMBus addresses on DIMM SMBus ports (explicitly excludes `0x77`
 /// address-remapping and `0x50..=0x57` SPD EEPROMs).
 const CANDIDATE_ADDRESSES: &[u16] = &[0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76];
@@ -283,6 +287,10 @@ impl<T: SmbusIo> Device for EneDramDevice<T> {
 
     fn device_type(&self) -> DeviceType {
         DeviceType::Dram
+    }
+
+    fn id_suffix(&self) -> String {
+        (self.address - ENE_BASE_ADDRESS).to_string()
     }
 
     fn name(&self) -> &str {

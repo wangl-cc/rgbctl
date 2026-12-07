@@ -27,7 +27,7 @@ The Nix package installs the `rgbctl@.service` template automatically. On NixOS,
 
 ## Enable and switch modes
 
-The instance name uses the `TARGET:MODE` format, where `TARGET` can be a device type (`dram`), an instance ID (`dram/0`), or `all`:
+The instance name uses the `TARGET:MODE` format, where `TARGET` can be a device type (`dram`), an instance ID (`dram/1`), or `all`:
 
 ```bash
 sudo systemctl enable --now rgbctl@dram:off.service
