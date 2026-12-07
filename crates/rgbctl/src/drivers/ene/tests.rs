@@ -75,10 +75,10 @@ impl MockSmbus {
 
     fn record(&self, operation: Operation) -> Result<(), MockError> {
         let mut state = self.state.borrow_mut();
-        if let Some(populated) = &state.populated_addresses
-            && !populated.contains(&self.address)
-        {
-            return Err(MockError::NoAck);
+        if let Some(populated) = &state.populated_addresses {
+            if !populated.contains(&self.address) {
+                return Err(MockError::NoAck);
+            }
         }
         let should_fail = state.fail_on.as_ref() == Some(&operation);
         state.operations.push(operation);

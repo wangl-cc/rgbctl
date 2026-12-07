@@ -248,12 +248,13 @@ impl FromStr for DeviceSelector {
         if let Ok(device_type) = value.parse::<DeviceType>() {
             return Ok(Self::Type(device_type));
         }
-        if let Some((prefix, index)) = value.split_once('/')
-            && prefix.parse::<DeviceType>().is_ok()
-            && !index.is_empty()
-            && index.chars().all(|ch| ch.is_ascii_digit())
-        {
-            return Ok(Self::Id(value.to_owned()));
+        if let Some((prefix, index)) = value.split_once('/') {
+            if prefix.parse::<DeviceType>().is_ok()
+                && !index.is_empty()
+                && index.chars().all(|ch| ch.is_ascii_digit())
+            {
+                return Ok(Self::Id(value.to_owned()));
+            }
         }
         Err(ParseDeviceSelectorError::Invalid(value.to_owned()))
     }
