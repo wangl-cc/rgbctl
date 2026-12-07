@@ -1,49 +1,37 @@
 # AGENTS.md
 
-Guidelines and invariants for contributing to `rgbctl`.
+Engineering principles and invariants for contributing to `rgbctl`.
 
-## Project structure & boundaries
+## Workspace boundaries
 
-`rgbctl` is a two-crate Cargo workspace (`crates/rgbctl` + `crates/rgbctl-cli`) for OpenRGB-derived, one-shot RGB hardware control on Linux.
+- **Core library (`crates/rgbctl`)**: owns shared buses, device/driver abstractions, hardware discovery, and driver-agnostic errors. Keep it free of CLI flags, `systemd` syntax, stdout formatting, and process exit codes.
+- **CLI binary (`crates/rgbctl-cli`)**: owns argument parsing, `systemd` template instance parsing, error-chain reporting, exit-code mapping, and packaging metadata.
 
-- **`crates/rgbctl` (library)**: owns shared buses (`bus/`), the `Device` / `DynDevice` abstractions (`device.rs`), protocol drivers & detectors (`drivers/`), `DeviceRegistry` / `DeviceSelector` (`registry.rs`), and driver-agnostic errors (`error.rs`). Never introduce CLI flags, `TARGET:MODE` parsing, stdout formatting, or numeric exit codes here.
-- **`crates/rgbctl-cli` (binary)**: owns `clap` command parsing (`cli.rs`), `TARGET:MODE` parsing for `systemd`, error-chain reporting, exit code mapping (`0` / `1` / `2` / `75`), and RPM/DEB packaging metadata (`Cargo.toml`).
+## Device & driver design
+
+- **Follow OpenRGB's domain split**: classify hardware by `DeviceType` and implement `Device` per independently addressable physical unit (each with its own associated `Mode` type). Never introduce a single global `Mode` enum shared across unrelated hardware.
+- **Stable device IDs**: derive `Device::id_suffix()` from a hardware-anchored property (slot/address/PCI/USB location), never from discovery array indices that shift when hardware is added or removed.
+- **Share transport layers**: place bus discovery, locking, and I/O traits in `bus/` so multiple drivers share one transport implementation.
 
 ## Module & test layout
 
-- Use `foo/mod.rs` for directory modules (`bus/mod.rs`, `drivers/mod.rs`).
-- Place substantial unit tests in a sibling `*_tests.rs` file next to the module (`#[cfg(test)] #[path = "foo_tests.rs"] mod tests;`) rather than creating extra test subdirectories.
-- Every driver must include unit tests with a mocked transport (e.g. `MockSmbus`) verifying preflight-before-write and failure isolation.
+- Use `foo/mod.rs` for directory modules and place substantial unit tests in a sibling `*_tests.rs` file (`#[cfg(test)] #[path = "foo_tests.rs"] mod tests;`) instead of creating extra test subdirectories.
+- Every driver must have unit tests using a mocked transport that verify preflight-before-write and failure isolation.
 
-## Device & driver design rules
+## Hardware safety principles
 
-- **Model devices after OpenRGB**:
-  - Use `DeviceType` (`dram`, `motherboard`, `gpu`, `led-strip`) for hardware categories; never create a hardcoded global `DeviceId` enum.
-  - Implement `Device` per physical unit (e.g. one DIMM slot = one `EneDramDevice`) with its own associated `type Mode: FromStr`. Do **not** create a global `Mode` enum shared across unrelated hardware.
-  - Implement `Device::id_suffix()` using a **stable hardware-derived identifier** (e.g. `address - 0x70` for ENE DRAM, yielding `dram/1` and `dram/3`, or PCI BDF for GPUs) so adding or removing devices never shifts existing IDs.
-- **Reuse shared buses**: put transport discovery, `Rc<BusLock>`, and I/O traits in `crates/rgbctl/src/bus/` so multiple drivers share one transport layer.
+1. **Scoped discovery**: only probe explicitly supported bus controllers and safe address/endpoint ranges; never blindly scan arbitrary buses.
+2. **Non-destructive defaults**: avoid non-lighting regions (e.g. SPD/EEPROMs) and persistent NVM save writes unless explicitly required and verified.
+3. **Preflight before write**: validate modes and verify hardware compatibility across **all** targeted devices before issuing any state write.
+4. **Conservative retries**: mark only temporary pre-access conditions (missing bus/device node, busy lock) as retryable; verification, mode, and write failures must never be retried automatically.
 
-## Hardware safety invariants (non-negotiable)
+## Rust, packaging, & documentation
 
-1. **No blind bus scanning**: only open known-safe controllers (e.g. DIMM/chipset SMBus host ports); never probe GPU DDC, Thunderbolt, or arbitrary I2C buses.
-2. **Forbidden addresses & writes**: never access SPD EEPROMs (`0x50..=0x57`), ENE address remapping (`0x77`), or persistent controller NVM save registers (`0x80F8`, `0x80F9`).
-3. **Preflight before write**: `DeviceRegistry::apply` must run `validate_mode()` and `verify()` across **all** matched devices before issuing any lighting write to any device.
-4. **Conservative retry policy**: only temporary pre-access conditions (missing adapter, `/dev/i2c-*` not ready, busy `flock`) may return `RetryDisposition::AfterDelay` (exit `75`). Verification, mode parsing, and write errors must always return `RetryDisposition::Never` (exit `1`).
-5. **No `unsafe` code**: enforced workspace-wide via `[workspace.lints.rust] unsafe_code = "forbid"`.
+- **Respect MSRV**: stay compatible with `rust-version` in root `Cargo.toml` (avoid language features stabilized in newer toolchains).
+- **Platform-agnostic systemd**: keep `systemd/rgbctl@.service` free of vendor-specific PCI/chipset driver hardcoding.
+- **Single source of truth for docs**: keep `README.md` minimal (usage + entry points), `docs/systemd.md` focused on systemd/NixOS integration, and `docs/development.md` as the home for architecture, supported hardware, build instructions, and driver onboarding.
 
-## Rust, CI, & systemd conventions
-
-- **MSRV is Rust 1.85.0** (`edition = "2024"`). Do not use features stabilized after 1.85 (such as `let`-chains `if let ... && ...`).
-- **`systemd/rgbctl@.service`**: keep it platform-agnostic (`Type=exec` for `RestartForceExitStatus=75`, `ExecStart=/usr/bin/rgbctl`, `modprobe@i2c-dev.service`, and `DevicePolicy=closed` with explicit `DeviceAllow=` entries). Do not hardcode vendor-specific PCI drivers like `i2c-piix4` or `i2c-i801` in the unit file.
-- **CI vs Release**: `.github/workflows/ci.yml` runs checks, `systemd-analyze verify`, and RPM/DEB verification on PRs/pushes; `.github/workflows/release.yml` publishes `.rpm` and `.deb` packages to GitHub Releases on `v*` tags.
-
-## Documentation rules
-
-- `README.md`: keep minimal (one-line summary, `Usage`, `Documentation` links, `License`).
-- `docs/systemd.md`: keep focused on unit usage, NixOS `services.rgbctl.dram.bootState`, and logs. Document exit codes in `rgbctl --help` (`after_help`) and `docs/systemd.md`, not in `README.md`.
-- `docs/development.md`: single source of truth for architecture, supported buses/drivers, onboarding new OpenRGB-derived devices, build/install from source, and dev check commands.
-
-## Required checks before committing
+## Required checks
 
 ```bash
 cargo fmt --all -- --check
