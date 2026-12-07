@@ -24,7 +24,7 @@ Engineering principles and invariants for contributing to `rgbctl`.
 1. **Scoped discovery & read-first identification**: only probe explicitly supported bus controllers and safe address/endpoint ranges, and never touch non-lighting areas (e.g. SPD/EEPROMs). Complete read-only signature or OS hardware-ID matching before sending any protocol-required indirect register-select write, and never perform address remapping or SPD page-switching writes during discovery.
 2. **Volatile defaults**: use volatile lighting registers by default and avoid persistent NVM/Flash writes unless explicitly requested and verified safe for that device.
 3. **Reject incompatible firmware & never retry hardware I/O**: enforce known-incompatible firmware/hardware exclusions, and never mark hardware detection, verification, or write errors retryable (only pre-access OS conditions such as missing device nodes or busy `flock` may return `RetryDisposition::AfterDelay`).
-4. **Honest concurrency & risk boundaries**: userspace `flock` only serializes `rgbctl` instances against each other—it cannot block OpenRGB, `lm-sensors`, or kernel drivers on shared buses. Never claim `list` or `probe` is guaranteed risk-free on reverse-engineered protocols.
+4. **Honest concurrency & risk boundaries**: userspace `flock` only serializes `rgbctl` instances against each other—it cannot block OpenRGB, `sensors-detect`, or kernel drivers on shared buses. Never claim `list` or `probe` is guaranteed risk-free on reverse-engineered protocols.
 
 ## Rust, packaging, & documentation
 

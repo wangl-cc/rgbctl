@@ -20,7 +20,7 @@ sudo rgbctl apply dram:off    # Apply TARGET:MODE (used by systemd)
 > **Warning**: `rgbctl` communicates directly with hardware over shared buses (`SMBus`/I2C) using reverse-engineered, undocumented protocols adapted from OpenRGB. **Use at your own risk.**
 
 - **Even `list` and `probe` are not guaranteed risk-free**: while `rgbctl` skips SPD EEPROMs (`0x50..=0x57`), avoids `0x77` address remapping, and performs a 16-byte read-only signature check first, confirming ENE firmware compatibility still requires an indirect register-select write (`0x00`) to read `0x1030`.
-- **No cross-program bus lock**: cooperative `flock` locking only serializes multiple `rgbctl` invocations. **Do not run `rgbctl` concurrently with OpenRGB, vendor RGB software, or SMBus polling utilities** (`lm-sensors`, etc.), as interleaved multi-step SMBus transfers can corrupt device state.
+- **No cross-program bus lock**: cooperative `flock` locking only serializes multiple `rgbctl` invocations. **Do not run `rgbctl` concurrently with OpenRGB, vendor RGB software, or SMBus probing tools** (`sensors-detect`, etc.), as interleaved multi-step SMBus transfers can corrupt device state.
 - **Volatile writes only**: lighting changes target volatile registers and reset on power loss; disable boot services before replacing memory or changing hardware.
 
 ## Documentation

@@ -59,7 +59,7 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
 
 - **Scoped bus discovery**: only known DIMM/chipset SMBus host controllers are opened; SPD EEPROMs (`0x50..=0x57`), ENE `0x77` address remapping, DDR5 SPD page switching (`0x0B`), and persistent NVM save registers (`0x80F8`, `0x80F9`) are never used.
 - **Read-first detection**: `drivers::ene` verifies all 16 read-only signature bytes (`0xA0..=0xAF`) before issuing the indirect register-select write (`write_word_data(0x00, 0x1030)`) required by the ENE protocol to check and exclude `"Micron\0"` firmware.
-- **Concurrency limits**: `BusLock` (`flock` on `/dev/i2c-*`) only serializes `rgbctl` instances with each other and cannot protect multi-step SMBus sequences against external tools (OpenRGB, vendor software, `lm-sensors`) or kernel drivers.
+- **Concurrency limits**: `BusLock` (`flock` on `/dev/i2c-*`) only serializes `rgbctl` instances with each other and cannot protect multi-step SMBus sequences against external tools (OpenRGB, vendor software, `sensors-detect`) or kernel drivers.
 - **No automatic retry on hardware I/O**: only pre-access OS conditions (missing SMBus adapter, missing `/dev/i2c-*`, busy `flock`) return `RetryDisposition::AfterDelay` (`75`).
 
 ## Adding a new OpenRGB-derived device
