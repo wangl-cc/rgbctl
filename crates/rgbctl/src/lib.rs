@@ -5,10 +5,10 @@
 //! Architecture layers:
 //! - [`bus`]: shared OS transport discovery, cooperative locking, and I/O traits.
 //! - [`device`]: [`Device`] trait (with per-device associated `Mode`), [`DynDevice`]
-//!   type-erased handle, [`DeviceType`], and [`DeviceSelector`].
+//!   type-erased handle, and [`DeviceType`].
 //! - `drivers`: protocol drivers and hardware detectors (e.g. ENE SMBus DRAM).
-//! - [`registry`]: [`DeviceRegistry`] orchestrating discovery, preflight verification,
-//!   and mode application across matching devices.
+//! - [`registry`]: [`DeviceRegistry`] orchestrating discovery, [`DeviceSelector`]
+//!   matching, preflight verification, and mode application.
 
 pub mod bus;
 pub mod device;
@@ -16,8 +16,6 @@ mod drivers;
 pub mod error;
 pub mod registry;
 
-pub use device::{
-    Device, DeviceSelector, DeviceType, DynDevice, ModeInfo, ParseDeviceSelectorError,
-};
+pub use device::{Device, DeviceType, DynDevice, ModeInfo};
 pub use error::{Error, ErrorKind, RetryDisposition};
-pub use registry::{DeviceRegistry, DeviceSummary};
+pub use registry::{DeviceRegistry, DeviceSelector, DeviceSummary, ParseDeviceSelectorError};

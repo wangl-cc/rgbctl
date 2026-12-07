@@ -64,13 +64,12 @@ sudo rgbctl apply dram/0:rainbow
 
 `rgbctl` only opens known DIMM/chipset SMBus host controllers (never GPU DDC or arbitrary I2C buses) and only probes safe candidate addresses. It never scans SPD EEPROMs (`0x50..=0x57`), remaps ENE addresses (`0x77`), or writes persistent save registers.
 
-Hardware protocols are reverse-engineered (via OpenRGB) and not vendor-documented. These checks reduce wrong-target risk but cannot guarantee firmware safety or prove hardware health. See [Supported hardware and adding devices](docs/hardware.md) for details.
+Hardware protocols are reverse-engineered (via OpenRGB) and not vendor-documented. These checks reduce wrong-target risk but cannot guarantee firmware safety or prove hardware health. See [Development & Architecture](docs/development.md) for details.
 
 ## Documentation
 
-- [Supported hardware and adding devices](docs/hardware.md) — supported buses/drivers, safety checks, and how to add new OpenRGB-derived detectors
 - [systemd integration](docs/systemd.md) — installing `rgbctl@.service`, NixOS module options, enabling/switching boot modes, and troubleshooting
-- [Architecture](docs/architecture.md) — OpenRGB-aligned `bus` / `device` / `drivers` / `registry` layers and safety invariants
+- [Development & Architecture](docs/development.md) — workspace layout, OpenRGB-aligned design, supported buses/drivers, and adding new devices
 
 ## Development
 

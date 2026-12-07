@@ -67,5 +67,5 @@ journalctl -u 'rgbctl@dram:off.service' -b
 ```
 
 - **Repeated exit `75`**: confirm the kernel modules are available (`lsmod | grep i2c`) and `/dev/i2c-*` exists, and check whether another `rgbctl` process is running. Note that `flock` is cooperative between `rgbctl` instances only and does not block external tools such as OpenRGB.
-- **Exit `1` with `no matching RGB devices found`**: run `sudo rgbctl list` to see which devices were detected and check [Supported hardware](hardware.md).
+- **Exit `1` with `no matching RGB devices found`**: run `sudo rgbctl list` to see which devices were detected and check [Development & Architecture](development.md).
 - **Exit `1` with `ENE signature mismatch` or `IncompatibleMicronFirmware`**: hardware does not match the expected ENE controller; do not force writes.

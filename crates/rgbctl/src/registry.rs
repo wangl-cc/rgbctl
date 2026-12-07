@@ -1,13 +1,91 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Device discovery and coordinated multi-device verification/application.
+//! Device discovery, target selection, and coordinated preflight/apply.
 
 use crate::bus::smbus::SmbusBus;
-use crate::device::{DeviceSelector, DeviceType, DynApplyError, DynDevice, ModeInfo};
+use crate::device::{DeviceType, DynApplyError, DynDevice, ModeInfo};
 use crate::drivers::ene;
 use crate::error::{Error, ErrorKind, RetryDisposition};
 use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
 use thiserror::Error;
+
+/// Target selector matching either all devices of a [`DeviceType`] (e.g. `"dram"`),
+/// a single instance ID (e.g. `"dram/0"`), or `"all"`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DeviceSelector {
+    /// Select every discovered device.
+    All,
+    /// Select every discovered device of a given [`DeviceType`].
+    Type(DeviceType),
+    /// Select one specific discovered device by instance ID (e.g. `"dram/0"`).
+    Id(String),
+}
+
+impl DeviceSelector {
+    fn matches(&self, id: &str, device_type: DeviceType) -> bool {
+        match self {
+            Self::All => true,
+            Self::Type(expected_type) => device_type == *expected_type,
+            Self::Id(expected_id) => id == expected_id,
+        }
+    }
+}
+
+impl fmt::Display for DeviceSelector {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::All => formatter.write_str("all"),
+            Self::Type(device_type) => device_type.fmt(formatter),
+            Self::Id(id) => formatter.write_str(id),
+        }
+    }
+}
+
+/// Returned when a device selector string is empty or malformed.
+#[derive(Debug, Eq, Error, PartialEq)]
+pub enum ParseDeviceSelectorError {
+    /// The selector was empty.
+    #[error("device target cannot be empty")]
+    Empty,
+    /// The selector contains `:` which conflicts with `TARGET:MODE` syntax.
+    #[error("device target {0:?} must not contain ':' (use '/' for instance IDs, e.g. dram/0)")]
+    ContainsColon(String),
+    /// The selector did not match a known device type or `TYPE/INDEX` instance ID.
+    #[error(
+        "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram/0)"
+    )]
+    Invalid(String),
+}
+
+impl FromStr for DeviceSelector {
+    type Err = ParseDeviceSelectorError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.is_empty() {
+            return Err(ParseDeviceSelectorError::Empty);
+        }
+        if value.contains(':') {
+            return Err(ParseDeviceSelectorError::ContainsColon(value.to_owned()));
+        }
+        if value == "all" {
+            return Ok(Self::All);
+        }
+        if let Ok(device_type) = value.parse::<DeviceType>() {
+            return Ok(Self::Type(device_type));
+        }
+        if let Some((prefix, index)) = value.split_once('/') {
+            if prefix.parse::<DeviceType>().is_ok()
+                && !index.is_empty()
+                && index.chars().all(|ch| ch.is_ascii_digit())
+            {
+                return Ok(Self::Id(value.to_owned()));
+            }
+        }
+        Err(ParseDeviceSelectorError::Invalid(value.to_owned()))
+    }
+}
 
 /// Immutable metadata snapshot for one discovered RGB device.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,9 +108,26 @@ struct NoMatchingDevicesError {
     selector: String,
 }
 
+struct DeviceEntry {
+    id: String,
+    device: Box<dyn DynDevice>,
+}
+
+impl DeviceEntry {
+    fn summary(&self) -> DeviceSummary {
+        DeviceSummary {
+            id: self.id.clone(),
+            device_type: self.device.device_type(),
+            name: self.device.name().to_owned(),
+            location: self.device.location().to_owned(),
+            supported_modes: self.device.supported_modes(),
+        }
+    }
+}
+
 /// Collection of discovered hardware devices with coordinated preflight and apply.
 pub struct DeviceRegistry {
-    devices: Vec<Box<dyn DynDevice>>,
+    entries: Vec<DeviceEntry>,
 }
 
 impl DeviceRegistry {
@@ -58,37 +153,32 @@ impl DeviceRegistry {
         Ok(Self::from_devices(devices))
     }
 
-    pub(crate) fn from_devices(mut devices: Vec<Box<dyn DynDevice>>) -> Self {
+    pub(crate) fn from_devices(devices: Vec<Box<dyn DynDevice>>) -> Self {
         let mut type_counts: HashMap<DeviceType, usize> = HashMap::new();
-        for device in &mut devices {
-            let device_type = device.device_type();
-            let index = type_counts.entry(device_type).or_insert(0);
-            device.set_id(format!("{device_type}/{index}"));
-            *index += 1;
-        }
-        Self { devices }
+        let entries = devices
+            .into_iter()
+            .map(|device| {
+                let device_type = device.device_type();
+                let index = type_counts.entry(device_type).or_insert(0);
+                let id = format!("{device_type}/{index}");
+                *index += 1;
+                DeviceEntry { id, device }
+            })
+            .collect();
+        Self { entries }
     }
 
     /// Returns metadata summaries for every discovered device in deterministic order.
     pub fn summaries(&self) -> Vec<DeviceSummary> {
-        self.devices
-            .iter()
-            .map(|device| DeviceSummary {
-                id: device.id().to_owned(),
-                device_type: device.device_type(),
-                name: device.name().to_owned(),
-                location: device.location().to_owned(),
-                supported_modes: device.supported_modes(),
-            })
-            .collect()
+        self.entries.iter().map(DeviceEntry::summary).collect()
     }
 
     fn matching_indices(&self, selector: &DeviceSelector) -> Result<Vec<usize>, Error> {
         let indices: Vec<usize> = self
-            .devices
+            .entries
             .iter()
             .enumerate()
-            .filter(|(_, device)| selector.matches(device.as_ref()))
+            .filter(|(_, entry)| selector.matches(&entry.id, entry.device.device_type()))
             .map(|(index, _)| index)
             .collect();
 
@@ -112,22 +202,16 @@ impl DeviceRegistry {
         let mut verified = Vec::with_capacity(indices.len());
 
         for index in indices {
-            let device = &mut self.devices[index];
-            device.verify().map_err(|source| {
+            let entry = &mut self.entries[index];
+            entry.device.verify().map_err(|source| {
                 Error::from_boxed(
-                    device.id(),
+                    entry.id.as_str(),
                     ErrorKind::Verification,
                     RetryDisposition::Never,
                     source,
                 )
             })?;
-            verified.push(DeviceSummary {
-                id: device.id().to_owned(),
-                device_type: device.device_type(),
-                name: device.name().to_owned(),
-                location: device.location().to_owned(),
-                supported_modes: device.supported_modes(),
-            });
+            verified.push(entry.summary());
         }
 
         Ok(verified)
@@ -143,10 +227,10 @@ impl DeviceRegistry {
 
         // Preflight verification across every selected target before any write.
         for &index in &indices {
-            let device = &mut self.devices[index];
-            device.verify().map_err(|source| {
+            let entry = &mut self.entries[index];
+            entry.device.verify().map_err(|source| {
                 Error::from_boxed(
-                    device.id(),
+                    entry.id.as_str(),
                     ErrorKind::Verification,
                     RetryDisposition::Never,
                     source,
@@ -156,28 +240,22 @@ impl DeviceRegistry {
 
         let mut applied = Vec::with_capacity(indices.len());
         for index in indices {
-            let device = &mut self.devices[index];
-            device.apply_mode_str(mode).map_err(|err| match err {
+            let entry = &mut self.entries[index];
+            entry.device.apply_mode_str(mode).map_err(|err| match err {
                 DynApplyError::ParseMode(source) => Error::from_boxed(
-                    device.id(),
+                    entry.id.as_str(),
                     ErrorKind::UnsupportedMode,
                     RetryDisposition::Never,
                     source,
                 ),
                 DynApplyError::Apply(source) => Error::from_boxed(
-                    device.id(),
+                    entry.id.as_str(),
                     ErrorKind::Apply,
                     RetryDisposition::Never,
                     source,
                 ),
             })?;
-            applied.push(DeviceSummary {
-                id: device.id().to_owned(),
-                device_type: device.device_type(),
-                name: device.name().to_owned(),
-                location: device.location().to_owned(),
-                supported_modes: device.supported_modes(),
-            });
+            applied.push(entry.summary());
         }
 
         Ok(applied)
@@ -186,8 +264,8 @@ impl DeviceRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::DeviceRegistry;
-    use crate::device::{Device, DeviceSelector, DeviceType, ModeInfo, RegisteredDevice};
+    use super::{DeviceRegistry, DeviceSelector, ParseDeviceSelectorError};
+    use crate::device::{Device, DeviceType, ModeInfo};
     use crate::error::{BoxError, ErrorKind};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -262,27 +340,62 @@ mod tests {
     }
 
     #[test]
+    fn parses_type_instance_and_all_selectors() {
+        assert_eq!("all".parse(), Ok(DeviceSelector::All));
+        assert_eq!("dram".parse(), Ok(DeviceSelector::Type(DeviceType::Dram)));
+        assert_eq!(
+            "dram/0".parse(),
+            Ok(DeviceSelector::Id("dram/0".to_owned()))
+        );
+        assert_eq!("gpu/1".parse(), Ok(DeviceSelector::Id("gpu/1".to_owned())));
+    }
+
+    #[test]
+    fn rejects_invalid_or_colon_selectors() {
+        assert_eq!(
+            "".parse::<DeviceSelector>(),
+            Err(ParseDeviceSelectorError::Empty)
+        );
+        assert!(matches!(
+            "dram:0".parse::<DeviceSelector>(),
+            Err(ParseDeviceSelectorError::ContainsColon(_))
+        ));
+        assert!(matches!(
+            "unknown".parse::<DeviceSelector>(),
+            Err(ParseDeviceSelectorError::Invalid(_))
+        ));
+        assert!(matches!(
+            "dram/".parse::<DeviceSelector>(),
+            Err(ParseDeviceSelectorError::Invalid(_))
+        ));
+        assert!(matches!(
+            "dram/abc".parse::<DeviceSelector>(),
+            Err(ParseDeviceSelectorError::Invalid(_))
+        ));
+    }
+
+    #[test]
     fn assigns_per_type_ids_and_supports_type_and_instance_selection() {
         let applied = Rc::new(RefCell::new(Vec::new()));
         let mut registry = DeviceRegistry::from_devices(vec![
-            Box::new(RegisteredDevice::new(FakeDevice {
+            Box::new(FakeDevice {
                 device_type: DeviceType::Dram,
                 location: "slot-0",
                 fail_verify: false,
                 applied: Rc::clone(&applied),
-            })),
-            Box::new(RegisteredDevice::new(FakeDevice {
+            }),
+            Box::new(FakeDevice {
                 device_type: DeviceType::Dram,
                 location: "slot-1",
                 fail_verify: false,
                 applied: Rc::clone(&applied),
-            })),
-            Box::new(RegisteredDevice::new(FakeDevice {
+            }),
+            Box::new(FakeDevice {
                 device_type: DeviceType::Gpu,
                 location: "pci-0",
                 fail_verify: false,
                 applied: Rc::clone(&applied),
-            })),
+            }),
         ]);
 
         let summaries = registry.summaries();
@@ -308,18 +421,18 @@ mod tests {
     fn preflight_failure_on_second_device_prevents_all_writes() {
         let applied = Rc::new(RefCell::new(Vec::new()));
         let mut registry = DeviceRegistry::from_devices(vec![
-            Box::new(RegisteredDevice::new(FakeDevice {
+            Box::new(FakeDevice {
                 device_type: DeviceType::Dram,
                 location: "slot-0",
                 fail_verify: false,
                 applied: Rc::clone(&applied),
-            })),
-            Box::new(RegisteredDevice::new(FakeDevice {
+            }),
+            Box::new(FakeDevice {
                 device_type: DeviceType::Dram,
                 location: "slot-1",
                 fail_verify: true,
                 applied: Rc::clone(&applied),
-            })),
+            }),
         ]);
 
         let error = registry
@@ -333,13 +446,12 @@ mod tests {
     #[test]
     fn rejects_unsupported_mode_via_device_mode_parser() {
         let applied = Rc::new(RefCell::new(Vec::new()));
-        let mut registry =
-            DeviceRegistry::from_devices(vec![Box::new(RegisteredDevice::new(FakeDevice {
-                device_type: DeviceType::Dram,
-                location: "slot-0",
-                fail_verify: false,
-                applied,
-            }))]);
+        let mut registry = DeviceRegistry::from_devices(vec![Box::new(FakeDevice {
+            device_type: DeviceType::Dram,
+            location: "slot-0",
+            fail_verify: false,
+            applied,
+        })]);
 
         let error = registry
             .apply(&DeviceSelector::Type(DeviceType::Dram), "rainbow")

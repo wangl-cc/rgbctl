@@ -1,0 +1,75 @@
+# Development & Architecture
+
+`rgbctl` is a two-crate Cargo workspace modeled after OpenRGB's separation between shared buses, protocol detectors, per-device controllers (`RGBController`), and CLI/process presentation.
+
+## Workspace layout
+
+```text
+crates/
+├── rgbctl/                  # Core hardware library (no CLI or systemd syntax)
+│   └── src/
+│       ├── lib.rs           # Public API exports
+│       ├── error.rs         # Driver-agnostic Error, ErrorKind, RetryDisposition
+│       ├── device.rs        # DeviceType, ModeInfo, Device trait (associated Mode), DynDevice
+│       ├── registry.rs      # DeviceRegistry, DeviceSelector, coordinated preflight/apply
+│       ├── bus.rs
+│       ├── bus/
+│       │   └── smbus.rs     # Shared SMBus discovery, Rc<BusLock>, and SmbusIo
+│       ├── drivers.rs
+│       └── drivers/
+│           └── ene.rs       # Per-DIMM EneDramDevice<T> (EneMode) & detector
+└── rgbctl-cli/              # Binary crate (`rgbctl`)
+    ├── src/
+    │   ├── main.rs          # list / probe / set / apply, error chains, exit codes
+    │   └── cli.rs           # clap commands & systemd TARGET:MODE parser
+    └── tests/cli.rs         # End-to-end CLI argument & exit-code tests
+```
+
+## Core abstractions
+
+1. **Shared Bus Layer (`bus::smbus`)**: Like OpenRGB's `i2c_smbus_interface`, `bus::smbus` owns sysfs adapter discovery, cooperative `flock` locking (`Rc<BusLock>` shared across all DIMMs on the same physical bus), and the `SmbusIo` trait.
+2. **Per-Device `Device` Trait & Associated `Mode` (`device`)**:
+   - `DeviceType` (`dram`, `motherboard`, `gpu`, `led-strip`) classifies hardware categories rather than pretending a category is a unique ID.
+   - Each physical controller implements `Device` with its own `type Mode: FromStr` and `supported_modes()`. Modes are owned by the device rather than a global enum.
+   - `DynDevice` has a blanket `impl<D: Device> DynDevice for D`, letting `DeviceRegistry` store heterogeneous devices without wrapper boilerplate.
+3. **Protocol Detectors & Drivers (`drivers`)**: Each driver module provides a detector that probes safe candidate addresses on a shared bus and returns individual `Box<dyn DynDevice>` instances.
+4. **Registry Orchestration (`registry`)**: `DeviceRegistry::discover()` collects devices, assigns deterministic per-type IDs (`dram/0`, `dram/1`, ...), parses `DeviceSelector` targets (`dram`, `dram/0`, `all`), and runs `verify()` across **all** selected devices (preflight) before issuing any writes.
+
+## Supported buses and hardware
+
+### SMBus controllers (`bus::smbus`)
+
+Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt, and unrelated I2C buses are excluded):
+
+| Platform | Sysfs adapter name prefix | PCI Vendor ID | PCI Device ID |
+| --- | --- | --- | --- |
+| AMD FCH / PIIX4 | `smbus piix4 adapter port 0` | `0x1022` | `0x790b`, `0x780b` |
+| Intel ICH / PCH (i801) | `smbus i801 adapter` | `0x8086` | any |
+
+### Drivers
+
+| Driver | Device type | Candidate targets | Modes | Verified hardware |
+| --- | --- | --- | --- | --- |
+| `drivers::ene` | `dram` | `0x70..=0x76` | `off`, `rainbow` | 2x ADATA/XPG D500G 32 GB DDR5 (`AX5U6000C3032G-DW500G`) on MSI MPG B850 EDGE TI WIFI |
+
+#### ENE SMBus safety invariants
+
+- SPD EEPROMs (`0x50..=0x57`), ENE address remapping (`0x77`), and persistent save registers (`0x80F8`, `0x80F9`) are never touched.
+- Empty slots returning `ENXIO`/`EREMOTEIO` (no ACK) are skipped quietly.
+- Every populated target must match the 16-byte ENE signature (`0xA0..=0xAF`) and must not carry the NUL-terminated `"Micron\0"` incompatible firmware marker at `0x1030`.
+- No `unsafe` code (enforced workspace-wide via `[workspace.lints.rust] unsafe_code = "forbid"`).
+
+## Adding a new OpenRGB-derived device
+
+1. **Inspect your buses** (for SMBus devices, ensure `i2c-dev` plus `i2c-piix4` or `i2c-i801` are loaded):
+   ```bash
+   for dev in /sys/bus/i2c/devices/i2c-*; do
+     name=$(cat "$dev/name" 2>/dev/null)
+     real=$(readlink -f "$dev")
+     echo "$(basename "$dev"): name='$name' path='$real'"
+   done
+   ```
+2. **Add bus support (if needed)** in `crates/rgbctl/src/bus/` (for example extending `is_supported_dimm_smbus_adapter` or adding a USB HID bus module).
+3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived preflight checks.
+4. **Register the detector** in `DeviceRegistry::discover()` in `crates/rgbctl/src/registry.rs`.
+5. **Verify** with `cargo test --locked --workspace --all-features`, `sudo rgbctl list`, and `sudo rgbctl probe <target>` before applying any mode.

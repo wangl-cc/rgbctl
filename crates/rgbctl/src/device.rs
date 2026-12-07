@@ -3,9 +3,9 @@
 //! Core device abstraction modeled after OpenRGB's `RGBController`.
 //!
 //! Each physical controller implements [`Device`] with its own associated
-//! [`Device::Mode`] type and declares a [`DeviceType`] (rather than a hardcoded
-//! global device enum). [`DynDevice`] provides object-safe erasure so
-//! heterogeneous devices discovered at runtime can live in a single list.
+//! [`Device::Mode`] type and declares a [`DeviceType`]. [`DynDevice`] provides
+//! object-safe erasure via a blanket implementation so heterogeneous devices
+//! discovered at runtime can live in a single registry.
 
 use crate::error::BoxError;
 use std::error::Error as StdError;
@@ -113,10 +113,6 @@ pub enum DynApplyError {
 ///
 /// Automatically implemented for every [`Device`].
 pub trait DynDevice {
-    /// Stable instance identifier assigned by the registry (e.g. `"dram/0"`).
-    fn id(&self) -> &str;
-    /// Sets the stable instance identifier assigned by the registry.
-    fn set_id(&mut self, id: String);
     /// Hardware category of this device.
     fn device_type(&self) -> DeviceType;
     /// Human-readable device name.
@@ -131,171 +127,31 @@ pub trait DynDevice {
     fn apply_mode_str(&mut self, mode: &str) -> Result<(), DynApplyError>;
 }
 
-/// Blanket adapter wrapper giving any [`Device`] a registry-assigned `id`.
-pub(crate) struct RegisteredDevice<D> {
-    id: String,
-    inner: D,
-}
-
-impl<D: Device> RegisteredDevice<D> {
-    pub(crate) fn new(inner: D) -> Self {
-        Self {
-            id: String::new(),
-            inner,
-        }
-    }
-}
-
-impl<D: Device> DynDevice for RegisteredDevice<D> {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    fn set_id(&mut self, id: String) {
-        self.id = id;
-    }
-
+impl<D: Device> DynDevice for D {
     fn device_type(&self) -> DeviceType {
-        self.inner.device_type()
+        Device::device_type(self)
     }
 
     fn name(&self) -> &str {
-        self.inner.name()
+        Device::name(self)
     }
 
     fn location(&self) -> &str {
-        self.inner.location()
+        Device::location(self)
     }
 
     fn supported_modes(&self) -> &'static [ModeInfo] {
-        self.inner.supported_modes()
+        Device::supported_modes(self)
     }
 
     fn verify(&mut self) -> Result<(), BoxError> {
-        self.inner.verify()
+        Device::verify(self)
     }
 
     fn apply_mode_str(&mut self, mode: &str) -> Result<(), DynApplyError> {
         let parsed = mode
             .parse::<D::Mode>()
             .map_err(|error| DynApplyError::ParseMode(Box::new(error)))?;
-        self.inner.apply_mode(parsed).map_err(DynApplyError::Apply)
-    }
-}
-
-/// Target selector matching either all devices of a [`DeviceType`] (e.g. `"dram"`),
-/// a single instance ID (e.g. `"dram/0"`), or `"all"`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DeviceSelector {
-    /// Select every discovered device.
-    All,
-    /// Select every discovered device of a given [`DeviceType`].
-    Type(DeviceType),
-    /// Select one specific discovered device by instance ID (e.g. `"dram/0"`).
-    Id(String),
-}
-
-impl DeviceSelector {
-    /// Returns `true` if `device` matches this selector.
-    pub fn matches(&self, device: &dyn DynDevice) -> bool {
-        match self {
-            Self::All => true,
-            Self::Type(device_type) => device.device_type() == *device_type,
-            Self::Id(id) => device.id() == id,
-        }
-    }
-}
-
-impl fmt::Display for DeviceSelector {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::All => formatter.write_str("all"),
-            Self::Type(device_type) => device_type.fmt(formatter),
-            Self::Id(id) => formatter.write_str(id),
-        }
-    }
-}
-
-/// Returned when a device selector string is empty or malformed.
-#[derive(Debug, Eq, Error, PartialEq)]
-pub enum ParseDeviceSelectorError {
-    /// The selector was empty.
-    #[error("device target cannot be empty")]
-    Empty,
-    /// The selector contains `:` which conflicts with `TARGET:MODE` syntax.
-    #[error("device target {0:?} must not contain ':' (use '/' for instance IDs, e.g. dram/0)")]
-    ContainsColon(String),
-    /// The selector did not match a known device type or `TYPE/INDEX` instance ID.
-    #[error(
-        "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram/0)"
-    )]
-    Invalid(String),
-}
-
-impl FromStr for DeviceSelector {
-    type Err = ParseDeviceSelectorError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.is_empty() {
-            return Err(ParseDeviceSelectorError::Empty);
-        }
-        if value.contains(':') {
-            return Err(ParseDeviceSelectorError::ContainsColon(value.to_owned()));
-        }
-        if value == "all" {
-            return Ok(Self::All);
-        }
-        if let Ok(device_type) = value.parse::<DeviceType>() {
-            return Ok(Self::Type(device_type));
-        }
-        if let Some((prefix, index)) = value.split_once('/') {
-            if prefix.parse::<DeviceType>().is_ok()
-                && !index.is_empty()
-                && index.chars().all(|ch| ch.is_ascii_digit())
-            {
-                return Ok(Self::Id(value.to_owned()));
-            }
-        }
-        Err(ParseDeviceSelectorError::Invalid(value.to_owned()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{DeviceSelector, DeviceType, ParseDeviceSelectorError};
-
-    #[test]
-    fn parses_type_instance_and_all_selectors() {
-        assert_eq!("all".parse(), Ok(DeviceSelector::All));
-        assert_eq!("dram".parse(), Ok(DeviceSelector::Type(DeviceType::Dram)));
-        assert_eq!(
-            "dram/0".parse(),
-            Ok(DeviceSelector::Id("dram/0".to_owned()))
-        );
-        assert_eq!("gpu/1".parse(), Ok(DeviceSelector::Id("gpu/1".to_owned())));
-    }
-
-    #[test]
-    fn rejects_invalid_or_colon_selectors() {
-        assert_eq!(
-            "".parse::<DeviceSelector>(),
-            Err(ParseDeviceSelectorError::Empty)
-        );
-        assert!(matches!(
-            "dram:0".parse::<DeviceSelector>(),
-            Err(ParseDeviceSelectorError::ContainsColon(_))
-        ));
-        assert!(matches!(
-            "unknown".parse::<DeviceSelector>(),
-            Err(ParseDeviceSelectorError::Invalid(_))
-        ));
-        assert!(matches!(
-            "dram/".parse::<DeviceSelector>(),
-            Err(ParseDeviceSelectorError::Invalid(_))
-        ));
-        assert!(matches!(
-            "dram/abc".parse::<DeviceSelector>(),
-            Err(ParseDeviceSelectorError::Invalid(_))
-        ));
+        Device::apply_mode(self, parsed).map_err(DynApplyError::Apply)
     }
 }
