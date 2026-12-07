@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 //! ENE SMBus DRAM RGB detector and per-DIMM device driver.
 //!
 //! Derived from OpenRGB's `ENESMBusController` and `DetectENESMBusControllers`

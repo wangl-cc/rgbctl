@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 //! Driver-agnostic error classification and retry policy.
 
 use std::error::Error as StdError;

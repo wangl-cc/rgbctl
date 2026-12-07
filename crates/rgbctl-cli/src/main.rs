@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 //! One-shot CLI frontend for `rgbctl`.
 
 mod cli;

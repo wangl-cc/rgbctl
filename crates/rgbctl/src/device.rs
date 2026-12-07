@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 //! Core device abstraction modeled after OpenRGB's `RGBController`.
 //!
 //! Each physical controller implements [`Device`] with its own associated

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 //! Shared Linux SMBus discovery, cooperative `flock` locking, and I/O primitives.
 //!
 //! Modeled after OpenRGB's `i2c_smbus_interface`: bus enumeration and locking

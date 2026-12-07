@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 use super::{DeviceRegistry, DeviceSelector, ParseDeviceSelectorError};
 use crate::device::{Device, DeviceType, ModeInfo};
 use crate::error::{BoxError, ErrorKind};

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 //! Core library for safe, OpenRGB-derived RGB hardware discovery and control.
 //!
 //! Architecture layers:

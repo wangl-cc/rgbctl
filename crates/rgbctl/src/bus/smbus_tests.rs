@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 use super::{
     BusLock, SmbusError, discover_dimm_buses_in, is_supported_dimm_smbus_adapter, lock_error,
 };

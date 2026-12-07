@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
 //! Device discovery, target selection, and coordinated preflight/apply.
 
 use crate::bus::smbus::SmbusBus;
