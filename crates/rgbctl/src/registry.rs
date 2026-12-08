@@ -191,7 +191,8 @@ impl DeviceRegistry {
                 })?;
         }
 
-        let mut applied = Vec::with_capacity(indices.len());
+        let total_devices = indices.len();
+        let mut applied = Vec::with_capacity(total_devices);
         for index in indices {
             let entry = &mut self.entries[index];
             entry
@@ -199,6 +200,8 @@ impl DeviceRegistry {
                 .apply_mode_str(mode)
                 .map_err(|source| Error::Apply {
                     id: entry.id.clone(),
+                    completed_devices: applied.len(),
+                    total_devices,
                     source,
                 })?;
             applied.push(entry.summary());

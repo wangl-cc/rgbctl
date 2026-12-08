@@ -39,10 +39,16 @@ pub enum Error {
         source: BoxError,
     },
     /// Applying a validated lighting mode to a device failed.
-    #[error("{id}: mode application failed")]
+    #[error(
+        "{id}: mode application failed (after {completed_devices}/{total_devices} completed devices)"
+    )]
     Apply {
         /// Device instance ID.
         id: String,
+        /// Number of earlier devices in the batch that already completed before this failure.
+        completed_devices: usize,
+        /// Total number of matched devices in the batch.
+        total_devices: usize,
         /// Driver-specific hardware write error.
         #[source]
         source: BoxError,
@@ -76,10 +82,15 @@ mod tests {
 
         let apply_error = Error::Apply {
             id: "dram-1".to_owned(),
+            completed_devices: 1,
+            total_devices: 2,
             source: Box::new(io::Error::other("injected failure")),
         };
         assert_eq!(apply_error.retry_disposition(), RetryDisposition::Never);
-        assert_eq!(apply_error.to_string(), "dram-1: mode application failed");
+        assert_eq!(
+            apply_error.to_string(),
+            "dram-1: mode application failed (after 1/2 completed devices)"
+        );
         assert_eq!(
             apply_error.source().unwrap().to_string(),
             "injected failure"

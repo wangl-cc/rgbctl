@@ -44,10 +44,15 @@ impl std::str::FromStr for OffOnlyMode {
     }
 }
 
+#[derive(Debug, Error)]
+#[error("injected apply failure")]
+struct FakeApplyError;
+
 struct FakeDevice {
     device_type: DeviceType,
     id_suffix: &'static str,
     location: &'static str,
+    fail_apply: bool,
     applied: Rc<RefCell<Vec<String>>>,
 }
 
@@ -76,6 +81,9 @@ impl Device for FakeDevice {
     }
 
     fn apply_mode(&mut self, _mode: Self::Mode) -> Result<(), BoxError> {
+        if self.fail_apply {
+            return Err(Box::new(FakeApplyError));
+        }
         self.applied.borrow_mut().push(self.location.to_owned());
         Ok(())
     }
@@ -163,12 +171,14 @@ fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
             device_type: DeviceType::Dram,
             id_suffix: "1",
             location: "0x71",
+            fail_apply: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(FakeDevice {
             device_type: DeviceType::Dram,
             id_suffix: "3",
             location: "0x73",
+            fail_apply: false,
             applied: Rc::clone(&applied),
         }),
     ]);
@@ -214,6 +224,7 @@ fn mixed_mode_support_rejects_before_writing_earlier_devices() {
             device_type: DeviceType::Dram,
             id_suffix: "1",
             location: "0x71",
+            fail_apply: false,
             applied: Rc::clone(&applied),
         }),
         Box::new(OffOnlyDevice {
@@ -231,4 +242,50 @@ fn mixed_mode_support_rejects_before_writing_earlier_devices() {
         applied.borrow().is_empty(),
         "dram-1 must not be written when dram-3 does not support the mode"
     );
+}
+
+#[test]
+fn group_apply_failure_reports_completed_device_progress_and_stops() {
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let mut registry = DeviceRegistry::from_devices(vec![
+        Box::new(FakeDevice {
+            device_type: DeviceType::Dram,
+            id_suffix: "1",
+            location: "0x71",
+            fail_apply: false,
+            applied: Rc::clone(&applied),
+        }),
+        Box::new(FakeDevice {
+            device_type: DeviceType::Dram,
+            id_suffix: "2",
+            location: "0x72",
+            fail_apply: true,
+            applied: Rc::clone(&applied),
+        }),
+        Box::new(FakeDevice {
+            device_type: DeviceType::Dram,
+            id_suffix: "3",
+            location: "0x73",
+            fail_apply: false,
+            applied: Rc::clone(&applied),
+        }),
+    ]);
+
+    let error = registry
+        .apply(&DeviceSelector::Type(DeviceType::Dram), "off")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::Error::Apply {
+            ref id,
+            completed_devices: 1,
+            total_devices: 3,
+            ..
+        } if id == "dram-2"
+    ));
+    assert_eq!(
+        error.to_string(),
+        "dram-2: mode application failed (after 1/3 completed devices)"
+    );
+    assert_eq!(*applied.borrow(), vec!["0x71"]);
 }
