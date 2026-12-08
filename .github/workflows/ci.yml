@@ -48,6 +48,8 @@ jobs:
           grep -Fxq /usr/lib/systemd/system/rgbctl@.service rpm-files.txt
           dpkg-deb -c "$deb_file" | grep -Fq 'usr/bin/rgbctl'
           dpkg-deb -c "$deb_file" | grep -Fq 'usr/lib/systemd/system/rgbctl@.service'
+          dpkg-deb -c "$deb_file" | grep -Fq 'usr/share/doc/rgbctl/copyright'
+          dpkg-deb --fsys-tarfile "$deb_file" | tar --wildcards -xO '*usr/share/doc/rgbctl/copyright' | grep -Fq 'GNU GENERAL PUBLIC LICENSE'
 
   msrv:
     runs-on: ubuntu-24.04

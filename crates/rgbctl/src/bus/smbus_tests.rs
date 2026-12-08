@@ -1,5 +1,8 @@
-use super::{BusLock, SmbusError, discover_dimm_buses_in, expected_pci_vendor, lock_error};
+use super::{
+    BusLock, SmbusError, discover_dimm_buses_in, expected_pci_vendor, is_target_busy, lock_error,
+};
 use crate::error::RetryDisposition;
+use i2cdev::linux::LinuxI2CError;
 use nix::errno::Errno;
 use std::fs;
 use std::io;
@@ -164,4 +167,50 @@ fn only_explicit_pre_access_conditions_are_retryable() {
         lock_error(Path::new("/dev/i2c-1"), Errno::EINVAL).retry_disposition(),
         RetryDisposition::Never
     );
+}
+
+#[test]
+fn detects_busy_target_open_errors_only() {
+    assert!(is_target_busy(&LinuxI2CError::Errno(Errno::EBUSY as i32)));
+    assert!(is_target_busy(&LinuxI2CError::Io(
+        io::Error::from_raw_os_error(Errno::EBUSY as i32)
+    )));
+    assert!(!is_target_busy(&LinuxI2CError::Errno(Errno::EACCES as i32)));
+    assert!(!is_target_busy(&LinuxI2CError::Io(io::Error::from(
+        io::ErrorKind::PermissionDenied
+    ))));
+}
+
+#[test]
+fn rejects_matching_adapter_name_with_wrong_pci_vendor() {
+    let root = temp_path("wrong-vendor");
+    let pci_root = root.join("devices");
+    let bus_root = root.join("bus");
+    let dev_root = root.join("dev");
+    fs::create_dir_all(&bus_root).unwrap();
+    fs::create_dir_all(&dev_root).unwrap();
+
+    create_sysfs_adapter(
+        &pci_root,
+        &bus_root,
+        "0000:00:14.0",
+        "i2c-0",
+        "SMBus PIIX4 adapter port 0 at 0b00",
+        "0x8086",
+        "0x790b",
+    );
+    create_sysfs_adapter(
+        &pci_root,
+        &bus_root,
+        "0000:00:1f.4",
+        "i2c-1",
+        "SMBus I801 adapter at efa0",
+        "0x1022",
+        "0x7a23",
+    );
+
+    let error = discover_dimm_buses_in(&bus_root, &dev_root).err().unwrap();
+    assert!(matches!(error, SmbusError::NoAdapterFound));
+
+    fs::remove_dir_all(root).unwrap();
 }

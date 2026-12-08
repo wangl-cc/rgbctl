@@ -21,6 +21,10 @@ use thiserror::Error;
 
 /// Base SMBus address for ENE DRAM controllers; `address - ENE_BASE_ADDRESS`
 /// yields the stable physical DIMM slot index (`0x70` -> `0`, `0x71` -> `1`, etc.).
+///
+/// `/dev/i2c-N` bus indices are intentionally omitted: Linux bus numbers are not
+/// stable across boots, and RGB-DRAM-capable desktop/workstation platforms expose
+/// a single DIMM SMBus controller.
 const ENE_BASE_ADDRESS: u16 = 0x70;
 
 /// Candidate ENE SMBus addresses on DIMM SMBus ports (explicitly excludes `0x77`
@@ -213,18 +217,20 @@ impl EneDramDevice<LinuxSmbusTarget> {
     /// verified [`EneDramDevice`] per compatible DIMM slot.
     pub(crate) fn detect(bus: &SmbusBus) -> Result<Vec<Self>, SmbusError> {
         let bus_label = bus.path().display().to_string();
-        Self::detect_in(&bus_label, |address| bus.open_target(address))
+        Self::detect_in(&bus_label, |address| bus.try_open_target(address))
     }
 }
 
 impl<T: SmbusIo> EneDramDevice<T> {
     fn detect_in<E>(
         bus_label: &str,
-        mut open: impl FnMut(u16) -> Result<T, E>,
+        mut open: impl FnMut(u16) -> Result<Option<T>, E>,
     ) -> Result<Vec<Self>, E> {
         let mut devices = Vec::new();
         for &address in CANDIDATE_ADDRESSES {
-            let mut target = open(address)?;
+            let Some(mut target) = open(address)? else {
+                continue;
+            };
             if has_ene_signature(&mut target) && is_non_micron_firmware(&mut target) {
                 let location = format!("{bus_label} @ 0x{address:02X}");
                 devices.push(Self::new(address, location, target));

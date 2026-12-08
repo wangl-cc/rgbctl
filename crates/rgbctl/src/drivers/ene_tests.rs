@@ -241,7 +241,7 @@ fn off_and_rainbow_issue_expected_volatile_register_sequences() {
 
 fn detect_mock(state: &Rc<RefCell<MockBusState>>) -> Vec<EneDramDevice<MockSmbus>> {
     EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
-        Ok(MockSmbus::new(address, Rc::clone(state)))
+        Ok(Some(MockSmbus::new(address, Rc::clone(state))))
     })
     .unwrap()
 }
@@ -382,4 +382,51 @@ fn detector_discovers_multiple_dimms_and_skips_empty_or_incompatible_slots() {
     assert_eq!(devices[1].device_type(), DeviceType::Dram);
     assert_eq!(devices[1].id_suffix(), "3");
     assert_eq!(devices[1].location(), "/dev/mock-i2c @ 0x73");
+}
+
+#[test]
+fn skips_kernel_owned_busy_addresses_without_aborting_detection() {
+    let state = Rc::new(RefCell::new(MockBusState {
+        populated_addresses: Some(vec![0x71, 0x73]),
+        ..MockBusState::default()
+    }));
+
+    let devices = EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
+        if address == 0x70 {
+            Ok(None)
+        } else {
+            Ok(Some(MockSmbus::new(address, Rc::clone(&state))))
+        }
+    })
+    .unwrap();
+
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].id_suffix(), "1");
+    assert_eq!(devices[1].id_suffix(), "3");
+    assert!(
+        !state.borrow().operations.iter().any(|operation| matches!(
+            operation,
+            Operation::Read { address: 0x70, .. }
+                | Operation::WriteWord { address: 0x70, .. }
+                | Operation::WriteByte { address: 0x70, .. }
+        )),
+        "busy address 0x70 must not receive any SMBus I/O"
+    );
+}
+
+#[test]
+fn propagates_non_busy_open_errors() {
+    let state = Rc::new(RefCell::new(MockBusState::default()));
+
+    let error = EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
+        if address == 0x70 {
+            Err(MockError::IoFailure)
+        } else {
+            Ok(Some(MockSmbus::new(address, Rc::clone(&state))))
+        }
+    })
+    .err()
+    .unwrap();
+
+    assert!(matches!(error, MockError::IoFailure));
 }

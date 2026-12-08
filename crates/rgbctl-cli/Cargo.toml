@@ -38,6 +38,7 @@ assets = [
 name = "rgbctl"
 maintainer = "Loong <git@loongw.cc>"
 copyright = "2026 Loong <git@loongw.cc>"
+license-file = ["../../LICENSE", "0"]
 section = "utils"
 priority = "optional"
 depends = "$auto"

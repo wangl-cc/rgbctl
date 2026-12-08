@@ -196,6 +196,27 @@ impl SmbusBus {
             _bus_lock: Arc::clone(&self.lock),
         })
     }
+
+    /// Opens a single 7-bit target address, returning `Ok(None)` when a kernel
+    /// driver already owns that address (`EBUSY`).
+    ///
+    /// Unlike userspace concurrency (handled by [`BusLock`]), `I2C_SLAVE` returning
+    /// `EBUSY` means a Linux kernel `i2c_client` driver is bound to that address,
+    /// so candidate probing skips it rather than retrying or using `I2C_SLAVE_FORCE`.
+    pub fn try_open_target(&self, address: u16) -> Result<Option<LinuxSmbusTarget>, SmbusError> {
+        match self.open_target(address) {
+            Ok(target) => Ok(Some(target)),
+            Err(SmbusError::TargetOpen { source, .. }) if is_target_busy(&source) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn is_target_busy(error: &LinuxI2CError) -> bool {
+    match error {
+        LinuxI2CError::Errno(code) => *code == Errno::EBUSY as i32,
+        LinuxI2CError::Io(source) => source.raw_os_error() == Some(Errno::EBUSY as i32),
+    }
 }
 
 fn expected_pci_vendor(name: &str) -> Option<&'static str> {
