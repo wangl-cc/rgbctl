@@ -202,7 +202,8 @@ fn select_rejects_unmatched_target() {
     let error = registry
         .select(&DeviceSelector::Type(DeviceType::Dram))
         .unwrap_err();
-    assert!(error.to_string().contains("no matching RGB devices found"));
+    assert!(matches!(error, crate::Error::NoMatchingDevices { .. }));
+    assert!(error.to_string().contains("no discovered devices matched"));
 }
 
 #[test]

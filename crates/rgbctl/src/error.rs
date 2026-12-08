@@ -1,5 +1,6 @@
-//! Driver-agnostic error type and conservative retry classification.
+//! Layered, driver-agnostic error type and conservative retry classification.
 
+use crate::bus::smbus::SmbusError;
 use std::error::Error as StdError;
 use thiserror::Error as ThisError;
 
@@ -15,60 +16,73 @@ pub enum RetryDisposition {
     AfterDelay,
 }
 
-/// Controller or bus failure carrying target context, retry guidance, and full source chain.
+/// Layered controller or bus failure preserving retry guidance and full source chains.
 #[derive(Debug, ThisError)]
-#[error("{context}")]
-pub struct Error {
-    context: String,
-    retry: RetryDisposition,
-    #[source]
-    source: BoxError,
+#[non_exhaustive]
+pub enum Error {
+    /// SMBus adapter discovery, cooperative locking, or target open failure.
+    #[error(transparent)]
+    Smbus(#[from] SmbusError),
+    /// No discovered devices matched the requested target selector.
+    #[error("no discovered devices matched target {selector:?}")]
+    NoMatchingDevices {
+        /// Target selector string that matched zero devices.
+        selector: String,
+    },
+    /// A matched device rejected the requested lighting mode during preflight validation.
+    #[error("{id}: unsupported lighting mode")]
+    UnsupportedMode {
+        /// Device instance ID.
+        id: String,
+        /// Driver-specific mode parse error.
+        #[source]
+        source: BoxError,
+    },
+    /// Applying a validated lighting mode to a device failed.
+    #[error("{id}: mode application failed")]
+    Apply {
+        /// Device instance ID.
+        id: String,
+        /// Driver-specific hardware write error.
+        #[source]
+        source: BoxError,
+    },
 }
 
 impl Error {
-    pub(crate) fn new(
-        context: impl Into<String>,
-        retry: RetryDisposition,
-        source: impl StdError + Send + Sync + 'static,
-    ) -> Self {
-        Self::from_boxed(context, retry, Box::new(source))
-    }
-
-    pub(crate) fn from_boxed(
-        context: impl Into<String>,
-        retry: RetryDisposition,
-        source: BoxError,
-    ) -> Self {
-        Self {
-            context: context.into(),
-            retry,
-            source,
-        }
-    }
-
     /// Returns whether this failure occurred strictly before hardware I/O and
     /// may safely be retried after a short delay (for example by `systemd`).
-    pub const fn retry_disposition(&self) -> RetryDisposition {
-        self.retry
+    pub fn retry_disposition(&self) -> RetryDisposition {
+        match self {
+            Self::Smbus(error) => error.retry_disposition(),
+            Self::NoMatchingDevices { .. } | Self::UnsupportedMode { .. } | Self::Apply { .. } => {
+                RetryDisposition::Never
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Error, RetryDisposition};
+    use crate::bus::smbus::SmbusError;
     use std::error::Error as StdError;
     use std::io;
 
     #[test]
-    fn preserves_context_retry_policy_and_source_chain() {
-        let error = Error::new(
-            "dram-1: bus access failed",
-            RetryDisposition::AfterDelay,
-            io::Error::other("injected failure"),
-        );
+    fn delegates_retry_policy_from_smbus_and_preserves_device_source_chain() {
+        let bus_error: Error = SmbusError::NoAdapterFound.into();
+        assert_eq!(bus_error.retry_disposition(), RetryDisposition::AfterDelay);
 
-        assert_eq!(error.retry_disposition(), RetryDisposition::AfterDelay);
-        assert_eq!(error.to_string(), "dram-1: bus access failed");
-        assert_eq!(error.source().unwrap().to_string(), "injected failure");
+        let apply_error = Error::Apply {
+            id: "dram-1".to_owned(),
+            source: Box::new(io::Error::other("injected failure")),
+        };
+        assert_eq!(apply_error.retry_disposition(), RetryDisposition::Never);
+        assert_eq!(apply_error.to_string(), "dram-1: mode application failed");
+        assert_eq!(
+            apply_error.source().unwrap().to_string(),
+            "injected failure"
+        );
     }
 }

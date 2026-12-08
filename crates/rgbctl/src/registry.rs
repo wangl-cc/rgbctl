@@ -2,8 +2,8 @@
 
 use crate::bus::smbus::SmbusBus;
 use crate::device::{DeviceType, DynDevice};
-use crate::drivers::ene;
-use crate::error::{Error, RetryDisposition};
+use crate::drivers::ene::EneDramDevice;
+use crate::error::Error;
 use std::fmt;
 use std::str::FromStr;
 use thiserror::Error;
@@ -90,12 +90,6 @@ pub struct DeviceSummary {
     pub supported_modes: &'static [&'static str],
 }
 
-#[derive(Debug, Error)]
-#[error("no discovered devices matched target {selector:?}")]
-struct NoMatchingDevicesError {
-    selector: String,
-}
-
 struct DeviceEntry {
     id: String,
     device: Box<dyn DynDevice>,
@@ -121,24 +115,13 @@ pub struct DeviceRegistry {
 impl DeviceRegistry {
     /// Discovers and verifies all supported RGB devices across safe system buses.
     pub fn discover() -> Result<Self, Error> {
-        let buses = SmbusBus::discover_dimm_buses().map_err(|source| {
-            Error::new(
-                "smbus: bus discovery failed",
-                source.retry_disposition(),
-                source,
-            )
-        })?;
+        let buses = SmbusBus::discover_dimm_buses()?;
 
-        let mut devices = Vec::new();
+        let mut devices: Vec<Box<dyn DynDevice>> = Vec::new();
         for bus in &buses {
-            let mut found = ene::detect_on_bus(bus).map_err(|source| {
-                Error::new(
-                    format!("{}: bus access failed", bus.path().display()),
-                    source.retry_disposition(),
-                    source,
-                )
-            })?;
-            devices.append(&mut found);
+            for device in EneDramDevice::detect(bus)? {
+                devices.push(Box::new(device));
+            }
         }
 
         Ok(Self::from_devices(devices))
@@ -170,13 +153,9 @@ impl DeviceRegistry {
             .collect();
 
         if indices.is_empty() {
-            return Err(Error::new(
-                format!("{selector}: no matching RGB devices found"),
-                RetryDisposition::Never,
-                NoMatchingDevicesError {
-                    selector: selector.to_string(),
-                },
-            ));
+            return Err(Error::NoMatchingDevices {
+                selector: selector.to_string(),
+            });
         }
 
         Ok(indices)
@@ -203,25 +182,25 @@ impl DeviceRegistry {
         // Ensure every matched target accepts the mode before writing any device.
         for &index in &indices {
             let entry = &self.entries[index];
-            entry.device.validate_mode(mode).map_err(|source| {
-                Error::from_boxed(
-                    format!("{}: unsupported lighting mode", entry.id),
-                    RetryDisposition::Never,
+            entry
+                .device
+                .validate_mode(mode)
+                .map_err(|source| Error::UnsupportedMode {
+                    id: entry.id.clone(),
                     source,
-                )
-            })?;
+                })?;
         }
 
         let mut applied = Vec::with_capacity(indices.len());
         for index in indices {
             let entry = &mut self.entries[index];
-            entry.device.apply_mode_str(mode).map_err(|source| {
-                Error::from_boxed(
-                    format!("{}: mode application failed", entry.id),
-                    RetryDisposition::Never,
+            entry
+                .device
+                .apply_mode_str(mode)
+                .map_err(|source| Error::Apply {
+                    id: entry.id.clone(),
                     source,
-                )
-            })?;
+                })?;
             applied.push(entry.summary());
         }
 

@@ -2,7 +2,7 @@ use super::{
     CANDIDATE_ADDRESSES, ENE_COMMAND_READ, ENE_COMMAND_REGISTER, ENE_COMMAND_VALUE,
     ENE_REGISTER_APPLY, ENE_REGISTER_DIRECT, ENE_REGISTER_DIRECTION, ENE_REGISTER_MICRON_CHECK,
     ENE_REGISTER_MODE, ENE_REGISTER_SPEED, ENE_SIGNATURE_LEN, ENE_SIGNATURE_START, EneDramDevice,
-    EneError, EneMode, MICRON_FIRMWARE_MARKER, detect_with_opener,
+    EneError, EneMode, MICRON_FIRMWARE_MARKER,
 };
 use crate::bus::smbus::SmbusIo;
 use crate::device::{Device, DeviceType};
@@ -239,6 +239,13 @@ fn off_and_rainbow_issue_expected_volatile_register_sequences() {
     }
 }
 
+fn detect_mock(state: &Rc<RefCell<MockBusState>>) -> Vec<EneDramDevice<MockSmbus>> {
+    EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
+        Ok(MockSmbus::new(address, Rc::clone(state)))
+    })
+    .unwrap()
+}
+
 #[test]
 fn signature_mismatch_skips_device_before_any_indirect_register_write() {
     let state = Rc::new(RefCell::new(MockBusState {
@@ -247,13 +254,7 @@ fn signature_mismatch_skips_device_before_any_indirect_register_write() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_with_opener(|address| -> Result<_, MockError> {
-        Ok((
-            format!("/dev/mock-i2c @ 0x{address:02X}"),
-            MockSmbus::new(address, Rc::clone(&state)),
-        ))
-    })
-    .unwrap();
+    let devices = detect_mock(&state);
 
     assert!(devices.is_empty());
     assert!(
@@ -276,13 +277,7 @@ fn micron_firmware_is_rejected_during_detection_without_state_writes() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_with_opener(|address| -> Result<_, MockError> {
-        Ok((
-            format!("/dev/mock-i2c @ 0x{address:02X}"),
-            MockSmbus::new(address, Rc::clone(&state)),
-        ))
-    })
-    .unwrap();
+    let devices = detect_mock(&state);
 
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].id_suffix(), "1");
@@ -309,13 +304,7 @@ fn micron_prefix_without_nul_is_accepted_by_detector() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_with_opener(|address| -> Result<_, MockError> {
-        Ok((
-            format!("/dev/mock-i2c @ 0x{address:02X}"),
-            MockSmbus::new(address, Rc::clone(&state)),
-        ))
-    })
-    .unwrap();
+    let devices = detect_mock(&state);
 
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].id_suffix(), "1");
@@ -333,13 +322,7 @@ fn firmware_read_failure_rejects_candidate_without_state_writes() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_with_opener(|address| -> Result<_, MockError> {
-        Ok((
-            format!("/dev/mock-i2c @ 0x{address:02X}"),
-            MockSmbus::new(address, Rc::clone(&state)),
-        ))
-    })
-    .unwrap();
+    let devices = detect_mock(&state);
 
     assert!(devices.is_empty());
     assert!(
@@ -390,13 +373,7 @@ fn detector_discovers_multiple_dimms_and_skips_empty_or_incompatible_slots() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_with_opener(|address| -> Result<_, MockError> {
-        Ok((
-            format!("/dev/mock-i2c @ 0x{address:02X}"),
-            MockSmbus::new(address, Rc::clone(&state)),
-        ))
-    })
-    .unwrap();
+    let devices = detect_mock(&state);
 
     assert_eq!(devices.len(), 2);
     assert_eq!(devices[0].device_type(), DeviceType::Dram);

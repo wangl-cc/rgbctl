@@ -12,8 +12,8 @@
 //!   (`0x00`) needed to read the `"Micron\0"` firmware exclusion marker at
 //!   `0x1030`.
 
-use crate::bus::smbus::{SmbusBus, SmbusError, SmbusIo};
-use crate::device::{Device, DeviceType, DynDevice};
+use crate::bus::smbus::{LinuxSmbusTarget, SmbusBus, SmbusError, SmbusIo};
+use crate::device::{Device, DeviceType};
 use crate::error::BoxError;
 use std::fmt;
 use std::str::FromStr;
@@ -208,14 +208,38 @@ impl<T: SmbusIo> Device for EneDramDevice<T> {
     }
 }
 
-fn is_compatible_ene_target<T: SmbusIo>(target: &mut T) -> bool {
-    for offset in 0..ENE_SIGNATURE_LEN {
-        match target.read_byte_data(ENE_SIGNATURE_START + offset) {
-            Ok(actual) if actual == offset => {}
-            Ok(_) | Err(_) => return false,
-        }
+impl EneDramDevice<LinuxSmbusTarget> {
+    /// Probes candidate ENE addresses on one locked DIMM SMBus and returns one
+    /// verified [`EneDramDevice`] per compatible DIMM slot.
+    pub(crate) fn detect(bus: &SmbusBus) -> Result<Vec<Self>, SmbusError> {
+        let bus_label = bus.path().display().to_string();
+        Self::detect_in(&bus_label, |address| bus.open_target(address))
     }
+}
 
+impl<T: SmbusIo> EneDramDevice<T> {
+    fn detect_in<E>(
+        bus_label: &str,
+        mut open: impl FnMut(u16) -> Result<T, E>,
+    ) -> Result<Vec<Self>, E> {
+        let mut devices = Vec::new();
+        for &address in CANDIDATE_ADDRESSES {
+            let mut target = open(address)?;
+            if has_ene_signature(&mut target) && is_non_micron_firmware(&mut target) {
+                let location = format!("{bus_label} @ 0x{address:02X}");
+                devices.push(Self::new(address, location, target));
+            }
+        }
+        Ok(devices)
+    }
+}
+
+fn has_ene_signature<T: SmbusIo>(target: &mut T) -> bool {
+    (0..ENE_SIGNATURE_LEN)
+        .all(|offset| target.read_byte_data(ENE_SIGNATURE_START + offset).ok() == Some(offset))
+}
+
+fn is_non_micron_firmware<T: SmbusIo>(target: &mut T) -> bool {
     for (offset, &expected) in MICRON_FIRMWARE_MARKER.iter().enumerate() {
         let register = ENE_REGISTER_MICRON_CHECK + offset as u16;
         if target
@@ -233,35 +257,6 @@ fn is_compatible_ene_target<T: SmbusIo>(target: &mut T) -> bool {
 
     // Full NUL-terminated "Micron\0" marker matched: reject this incompatible firmware.
     false
-}
-
-/// Probes candidate ENE addresses on one locked DIMM SMBus and returns one
-/// verified [`EneDramDevice`] per compatible DIMM slot.
-pub(crate) fn detect_on_bus(bus: &SmbusBus) -> Result<Vec<Box<dyn DynDevice>>, SmbusError> {
-    detect_with_opener(|address| {
-        let target = bus.open_target(address)?;
-        Ok((
-            format!("{} @ 0x{address:02X}", bus.path().display()),
-            target,
-        ))
-    })
-}
-
-fn detect_with_opener<T, E, F>(mut open: F) -> Result<Vec<Box<dyn DynDevice>>, E>
-where
-    T: SmbusIo + 'static,
-    F: FnMut(u16) -> Result<(String, T), E>,
-{
-    let mut devices: Vec<Box<dyn DynDevice>> = Vec::new();
-
-    for &address in CANDIDATE_ADDRESSES {
-        let (location, mut target) = open(address)?;
-        if is_compatible_ene_target(&mut target) {
-            devices.push(Box::new(EneDramDevice::new(address, location, target)));
-        }
-    }
-
-    Ok(devices)
 }
 
 #[cfg(test)]
