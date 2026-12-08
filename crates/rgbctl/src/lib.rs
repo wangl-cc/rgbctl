@@ -2,11 +2,11 @@
 //!
 //! Architecture layers:
 //! - [`bus`]: shared OS transport discovery, cooperative locking, and I/O traits.
-//! - [`device`]: [`Device`] trait (with per-device associated `Mode`), [`DynDevice`]
-//!   type-erased handle, and [`DeviceType`].
+//! - [`device`]: [`Device`] trait (with per-device associated `Mode`), [`DynDevice`] type-erased
+//!   handle, and [`DeviceType`].
 //! - `drivers`: protocol drivers and hardware detectors (e.g. ENE SMBus DRAM).
-//! - [`registry`]: [`DeviceRegistry`] orchestrating discovery, [`DeviceSelector`]
-//!   matching, and coordinated mode application.
+//! - [`registry`]: [`DeviceRegistry`] orchestrating discovery, [`DeviceSelector`] matching, and
+//!   coordinated mode application.
 
 pub mod bus;
 pub mod device;

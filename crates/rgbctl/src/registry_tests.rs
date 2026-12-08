@@ -1,9 +1,12 @@
-use super::{DeviceRegistry, DeviceSelector, ParseDeviceSelectorError};
-use crate::device::{Device, DeviceType};
-use crate::error::BoxError;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
+
 use thiserror::Error;
+
+use super::{DeviceRegistry, DeviceSelector, ParseDeviceSelectorError};
+use crate::{
+    device::{Device, DeviceType},
+    error::BoxError,
+};
 
 #[derive(Debug, Error)]
 #[error("unsupported test mode {0:?}")]

@@ -4,20 +4,21 @@
 //! (commit `7b1817a0b8f4c775872da178d431266484a4d582`).
 //!
 //! Detection and safety boundaries:
-//! - Never probes SPD EEPROM addresses (`0x50..=0x57`) or performs ENE `0x77`
-//!   address remapping.
+//! - Never probes SPD EEPROM addresses (`0x50..=0x57`) or performs ENE `0x77` address remapping.
 //! - Never writes persistent controller save registers (`0x80F8`, `0x80F9`).
-//! - Performs pure read-only verification of the 16-byte ENE signature
-//!   (`0xA0..=0xAF`) before issuing the indirect register-select write
-//!   (`0x00`) needed to read the `"Micron\0"` firmware exclusion marker at
-//!   `0x1030`.
+//! - Performs pure read-only verification of the 16-byte ENE signature (`0xA0..=0xAF`) before
+//!   issuing the indirect register-select write (`0x00`) needed to read the `"Micron\0"` firmware
+//!   exclusion marker at `0x1030`.
 
-use crate::bus::smbus::{LinuxSmbusTarget, SmbusBus, SmbusError, SmbusIo};
-use crate::device::{Device, DeviceType};
-use crate::error::BoxError;
-use std::fmt;
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
+
 use thiserror::Error;
+
+use crate::{
+    bus::smbus::{LinuxSmbusTarget, SmbusBus, SmbusError, SmbusIo},
+    device::{Device, DeviceType},
+    error::BoxError,
+};
 
 /// Base SMBus address for ENE DRAM controllers; `address - ENE_BASE_ADDRESS`
 /// yields the stable physical DIMM slot index (`0x70` -> `0`, `0x71` -> `1`, etc.).

@@ -1,12 +1,15 @@
 //! Device discovery, target selection, and coordinated mode application.
 
-use crate::bus::smbus::SmbusBus;
-use crate::device::{DeviceType, DynDevice};
-use crate::drivers::ene::EneDramDevice;
-use crate::error::Error;
-use std::fmt;
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
+
 use thiserror::Error;
+
+use crate::{
+    bus::smbus::SmbusBus,
+    device::{DeviceType, DynDevice},
+    drivers::ene::EneDramDevice,
+    error::Error,
+};
 
 /// Target selector matching either all devices of a [`DeviceType`] (e.g. `"dram"`),
 /// a single instance ID (e.g. `"dram-1"`), or `"all"`.

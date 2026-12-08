@@ -1,16 +1,15 @@
+use std::{cell::RefCell, collections::HashMap, error::Error as StdError, fmt, rc::Rc};
+
 use super::{
     CANDIDATE_ADDRESSES, ENE_COMMAND_READ, ENE_COMMAND_REGISTER, ENE_COMMAND_VALUE,
     ENE_REGISTER_APPLY, ENE_REGISTER_DIRECT, ENE_REGISTER_DIRECTION, ENE_REGISTER_MICRON_CHECK,
     ENE_REGISTER_MODE, ENE_REGISTER_SPEED, ENE_SIGNATURE_LEN, ENE_SIGNATURE_START, EneDramDevice,
     EneError, EneMode, MICRON_FIRMWARE_MARKER,
 };
-use crate::bus::smbus::SmbusIo;
-use crate::device::{Device, DeviceType};
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::error::Error as StdError;
-use std::fmt;
-use std::rc::Rc;
+use crate::{
+    bus::smbus::SmbusIo,
+    device::{Device, DeviceType},
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Operation {
@@ -349,17 +348,14 @@ fn write_failure_reports_partial_progress_and_stops() {
 
     let error = device.apply_mode(EneMode::Rainbow).unwrap_err();
     let ene_error = error.downcast_ref::<EneError>().unwrap();
-    assert!(matches!(
-        ene_error,
-        EneError::RegisterValueWrite {
-            address: 0x71,
-            register: ENE_REGISTER_SPEED,
-            value: 0x02,
-            completed_registers: 1,
-            total_registers: 6,
-            ..
-        }
-    ));
+    assert!(matches!(ene_error, EneError::RegisterValueWrite {
+        address: 0x71,
+        register: ENE_REGISTER_SPEED,
+        value: 0x02,
+        completed_registers: 1,
+        total_registers: 6,
+        ..
+    }));
     assert_eq!(state.borrow().operations.last(), Some(&failed_operation));
 }
 

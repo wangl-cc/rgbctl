@@ -1,8 +1,10 @@
 //! Layered, driver-agnostic error type and conservative retry classification.
 
-use crate::bus::smbus::SmbusError;
 use std::error::Error as StdError;
+
 use thiserror::Error as ThisError;
+
+use crate::bus::smbus::SmbusError;
 
 pub(crate) type BoxError = Box<dyn StdError + Send + Sync + 'static>;
 
@@ -70,10 +72,10 @@ impl Error {
 
 #[cfg(test)]
 mod tests {
+    use std::{error::Error as StdError, io};
+
     use super::{Error, RetryDisposition};
     use crate::bus::smbus::SmbusError;
-    use std::error::Error as StdError;
-    use std::io;
 
     #[test]
     fn delegates_retry_policy_from_smbus_and_preserves_device_source_chain() {

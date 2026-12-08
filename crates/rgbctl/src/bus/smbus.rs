@@ -6,18 +6,26 @@
 //! Safety boundary: only known DIMM/chipset SMBus host controllers are opened
 //! (never GPU DDC, Thunderbolt, or arbitrary I2C buses).
 
-use crate::error::RetryDisposition;
-use i2cdev::core::I2CDevice;
-use i2cdev::linux::{LinuxI2CDevice, LinuxI2CError};
-use nix::errno::Errno;
-use nix::fcntl::{FlockArg, flock};
-use std::error::Error as StdError;
-use std::fs::{self, File, OpenOptions};
-use std::io;
-use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::{
+    error::Error as StdError,
+    fs::{self, File, OpenOptions},
+    io,
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use i2cdev::{
+    core::I2CDevice,
+    linux::{LinuxI2CDevice, LinuxI2CError},
+};
+use nix::{
+    errno::Errno,
+    fcntl::{FlockArg, flock},
+};
 use thiserror::Error;
+
+use crate::error::RetryDisposition;
 
 pub(crate) const SYSFS_I2C_DEVICES: &str = "/sys/bus/i2c/devices";
 pub(crate) const DEV_ROOT: &str = "/dev";
@@ -283,7 +291,7 @@ pub(crate) fn discover_dimm_buses_in(
         return Err(SmbusError::NoAdapterFound);
     }
 
-    matches.sort_by_key(|(bus_num, _, _)| *bus_num);
+    matches.sort_by_key(|(bus_num, ..)| *bus_num);
     let mut buses = Vec::with_capacity(matches.len());
     for (_, path, adapter_name) in matches {
         let lock = Arc::new(BusLock::acquire(&path)?);

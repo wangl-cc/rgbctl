@@ -5,11 +5,11 @@
 //! [`Device`] with its own associated [`Device::Mode`] type, declares a
 //! [`DeviceType`], and provides a stable hardware-derived [`Device::id_suffix`].
 
-use crate::error::BoxError;
-use std::error::Error as StdError;
-use std::fmt;
-use std::str::FromStr;
+use std::{error::Error as StdError, fmt, str::FromStr};
+
 use thiserror::Error;
+
+use crate::error::BoxError;
 
 /// Hardware category of an RGB device (modeled after OpenRGB's `device_type`).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

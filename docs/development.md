@@ -23,7 +23,7 @@ crates/
 │           └── ene_tests.rs
 └── rgbctl-cli/              # Binary crate (`rgbctl`)
     ├── src/
-    │   ├── main.rs          # list / probe / set / apply, error chains, exit codes
+    │   ├── main.rs          # Command dispatch, error chains, and exit codes
     │   └── cli.rs           # clap commands & systemd TARGET:MODE parser
     └── tests/cli.rs         # End-to-end CLI argument & exit-code tests
 ```
@@ -75,7 +75,7 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
 2. **Add bus support (if needed)** in `crates/rgbctl/src/bus/` (for example extending `expected_pci_vendor` or adding a USB HID bus module).
 3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived compatibility checks.
 4. **Register the detector** in `DeviceRegistry::discover()` in `crates/rgbctl/src/registry.rs`.
-5. **Verify** with `sudo rgbctl list` and `sudo rgbctl probe <target>` before applying any mode.
+5. **Verify** the discovered devices and their supported modes with `sudo rgbctl list`. Pass a target to restrict the listing before applying a mode.
 
 ## Build and install
 
@@ -88,8 +88,10 @@ sudo install -Dm755 target/release/rgbctl /usr/local/bin/rgbctl
 
 ## Checks
 
+Install the workspace formatter with `rustup toolchain install nightly --profile minimal --component rustfmt`.
+
 ```bash
-cargo fmt --all -- --check
+cargo +nightly fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps

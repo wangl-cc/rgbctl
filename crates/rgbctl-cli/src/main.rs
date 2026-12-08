@@ -2,21 +2,37 @@
 
 mod cli;
 
+use std::{error::Error as StdError, process::ExitCode};
+
 use clap::Parser;
-use cli::{Cli, Command};
+use cli::Command;
 use rgbctl::{DeviceRegistry, DeviceSelector, RetryDisposition};
-use std::error::Error as StdError;
-use std::io;
-use std::process::ExitCode;
 
 const EXIT_TEMPFAIL: u8 = 75;
 
-fn list() -> Result<(), rgbctl::Error> {
+fn main() -> ExitCode {
+    let result = match Command::parse() {
+        Command::List { target } => list(target.as_ref()),
+        Command::Set(args) | Command::Apply { instance: args } => set(&args.target, &args.mode),
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report_error(&error);
+            runtime_exit_code(error.retry_disposition())
+        }
+    }
+}
+
+fn list(target: Option<&DeviceSelector>) -> Result<(), rgbctl::Error> {
     let registry = DeviceRegistry::discover()?;
-    let summaries = registry.summaries();
+    let summaries = match target {
+        Some(target) => registry.select(target)?,
+        None => registry.summaries(),
+    };
     if summaries.is_empty() {
         println!("no supported RGB devices found");
-        return Ok(());
     }
     for device in summaries {
         println!(
@@ -26,18 +42,6 @@ fn list() -> Result<(), rgbctl::Error> {
             device.name,
             device.location,
             device.supported_modes.join(", ")
-        );
-    }
-    Ok(())
-}
-
-fn probe(target: &DeviceSelector) -> Result<(), rgbctl::Error> {
-    let registry = DeviceRegistry::discover()?;
-    let matched = registry.select(target)?;
-    for device in matched {
-        println!(
-            "probe: OK ({}; {}; {}; no state changes)",
-            device.id, device.name, device.location
         );
     }
     Ok(())
@@ -55,15 +59,6 @@ fn set(target: &DeviceSelector, mode: &str) -> Result<(), rgbctl::Error> {
     Ok(())
 }
 
-fn run(command: Command) -> Result<(), rgbctl::Error> {
-    match command {
-        Command::List => list(),
-        Command::Probe { target } => probe(&target),
-        Command::Set { target, mode } => set(&target, &mode),
-        Command::Apply { instance } => set(instance.target(), instance.mode()),
-    }
-}
-
 fn report_error(error: &(dyn StdError + 'static)) {
     eprintln!("error: {error}");
     let mut source = error.source();
@@ -73,52 +68,30 @@ fn report_error(error: &(dyn StdError + 'static)) {
     }
 }
 
-fn failure_exit_status(disposition: RetryDisposition) -> u8 {
+fn runtime_exit_code(disposition: RetryDisposition) -> ExitCode {
     match disposition {
-        RetryDisposition::AfterDelay => EXIT_TEMPFAIL,
-        _ => 1,
-    }
-}
-
-fn hardware_exit_code(error: &rgbctl::Error) -> ExitCode {
-    ExitCode::from(failure_exit_status(error.retry_disposition()))
-}
-
-fn io_exit_code(result: io::Result<()>) -> ExitCode {
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            report_error(&error);
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn main() -> ExitCode {
-    let Some(command) = Cli::parse().command else {
-        return io_exit_code(cli::print_help());
-    };
-
-    match run(command) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            report_error(&error);
-            hardware_exit_code(&error)
-        }
+        RetryDisposition::AfterDelay => ExitCode::from(EXIT_TEMPFAIL),
+        _ => ExitCode::FAILURE,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EXIT_TEMPFAIL, failure_exit_status};
+    use std::process::ExitCode;
+
     use rgbctl::RetryDisposition;
+
+    use super::runtime_exit_code;
 
     #[test]
     fn retry_dispositions_map_to_the_process_protocol() {
-        assert_eq!(failure_exit_status(RetryDisposition::Never), 1);
         assert_eq!(
-            failure_exit_status(RetryDisposition::AfterDelay),
-            EXIT_TEMPFAIL
+            runtime_exit_code(RetryDisposition::Never),
+            ExitCode::from(1)
+        );
+        assert_eq!(
+            runtime_exit_code(RetryDisposition::AfterDelay),
+            ExitCode::from(75)
         );
     }
 }

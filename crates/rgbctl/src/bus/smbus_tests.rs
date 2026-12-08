@@ -1,14 +1,17 @@
+use std::{
+    fs, io,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use i2cdev::linux::LinuxI2CError;
+use nix::errno::Errno;
+
 use super::{
     BusLock, SmbusError, discover_dimm_buses_in, expected_pci_vendor, is_target_busy, lock_error,
 };
 use crate::error::RetryDisposition;
-use i2cdev::linux::LinuxI2CError;
-use nix::errno::Errno;
-use std::fs;
-use std::io;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
