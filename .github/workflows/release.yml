@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   release:
     runs-on: ubuntu-24.04
@@ -21,22 +25,45 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$pkg_version"
       - name: Run tests
         run: cargo +stable test --locked --workspace --all-features
-      - name: Build release packages
+      - name: Install packaging tools
         run: |
+          sudo apt-get update
+          sudo apt-get install --yes dpkg-dev rpm
           cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
           cargo +stable install cargo-deb --version 2.11.0 --locked
+      - name: Build release assets
+        run: |
           cargo +stable build --release --locked
-          cargo +stable generate-rpm -p crates/rgbctl-cli
-          cargo +stable deb -p rgbctl-cli --no-build
+          install -Dm755 target/release/rgbctl target/dist/rgbctl-linux-x86_64
+          cargo +stable generate-rpm -p crates/rgbctl-cli --output target/dist/
+          cargo +stable deb -p rgbctl-cli --no-build --output target/dist/
+      - name: Verify release assets
+        run: |
+          test "$(target/dist/rgbctl-linux-x86_64 --version)" = "rgbctl ${GITHUB_REF_NAME#v}"
+
+          rpm_contents="$(rpm -qlp target/dist/*.rpm)"
+          grep -Fx /usr/bin/rgbctl <<< "$rpm_contents"
+          grep -Fx /usr/lib/systemd/system/rgbctl@.service <<< "$rpm_contents"
+          grep -Fx /usr/share/licenses/rgbctl/LICENSE <<< "$rpm_contents"
+
+          package_root="$(mktemp -d)"
+          trap 'rm -rf -- "$package_root"' EXIT
+          dpkg-deb --extract target/dist/*.deb "$package_root"
+          test -x "$package_root/usr/bin/rgbctl"
+          grep -Fq 'GNU GENERAL PUBLIC LICENSE' "$package_root/usr/share/doc/rgbctl/copyright"
+
+          sudo install -Dm755 "$package_root/usr/bin/rgbctl" /usr/bin/rgbctl
+          unit="$package_root/usr/lib/systemd/system/rgbctl@.service"
+          systemd-analyze verify --man=no \
+            "$unit:rgbctl@dram:off.service" \
+            "$unit:rgbctl@dram-1:off.service"
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          rpm_file="$(find target/generate-rpm -maxdepth 1 -type f -name '*.rpm' -print -quit)"
-          deb_file="$(find target/debian -maxdepth 1 -type f -name '*.deb' -print -quit)"
-          test -n "$rpm_file" && test -n "$deb_file"
           gh release create "$GITHUB_REF_NAME" \
-            "$rpm_file" \
-            "$deb_file" \
+            target/dist/rgbctl-linux-x86_64 \
+            target/dist/*.rpm \
+            target/dist/*.deb \
             --title "$GITHUB_REF_NAME" \
             --generate-notes

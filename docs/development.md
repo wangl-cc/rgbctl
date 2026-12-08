@@ -86,6 +86,8 @@ cargo build --release --locked
 sudo install -Dm755 target/release/rgbctl /usr/local/bin/rgbctl
 ```
 
+GitHub releases include the `rgbctl-linux-x86_64` executable and RPM and DEB packages. Run `chmod +x rgbctl-linux-x86_64` after downloading the executable. The packages include the systemd template.
+
 ## Checks
 
 Install the workspace formatter with `rustup toolchain install nightly --profile minimal --component rustfmt`.
