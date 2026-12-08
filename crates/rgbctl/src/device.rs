@@ -1,0 +1,135 @@
+//! Core device abstraction modeled after OpenRGB's `RGBController`.
+//!
+//! Hardware detectors verify device identity and compatibility before
+//! constructing a [`Device`] instance. Each physical controller implements
+//! [`Device`] with its own associated [`Device::Mode`] type, declares a
+//! [`DeviceType`], and provides a stable hardware-derived [`Device::id_suffix`].
+
+use std::{error::Error as StdError, fmt, str::FromStr};
+
+use thiserror::Error;
+
+use crate::error::BoxError;
+
+/// Hardware category of an RGB device (modeled after OpenRGB's `device_type`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum DeviceType {
+    /// RGB DRAM module controller.
+    Dram,
+}
+
+impl DeviceType {
+    /// Returns the canonical lowercase `snake_case` CLI prefix for this device type
+    /// (without `-`, so `TYPE-SUFFIX` instance IDs split unambiguously on the first `-`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dram => "dram",
+        }
+    }
+}
+
+impl fmt::Display for DeviceType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Returned when a device type name is not recognized.
+#[derive(Debug, Eq, Error, PartialEq)]
+#[error("unknown device type {0:?}")]
+pub struct ParseDeviceTypeError(String);
+
+impl FromStr for DeviceType {
+    type Err = ParseDeviceTypeError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "dram" => Ok(Self::Dram),
+            _ => Err(ParseDeviceTypeError(value.to_owned())),
+        }
+    }
+}
+
+/// Strongly typed hardware device with a device-specific `Mode` type.
+pub trait Device {
+    /// Mode type accepted and interpreted by this device.
+    type Mode: FromStr<Err = Self::ModeError>;
+    /// Error returned when parsing a mode string for this device.
+    type ModeError: StdError + Send + Sync + 'static;
+
+    /// Hardware category of this device.
+    fn device_type(&self) -> DeviceType;
+
+    /// Stable, hardware-derived suffix (such as DIMM slot index `"1"` / `"3"`
+    /// or PCI BDF `"0000:01:00.0"`) combined with [`DeviceType`] to form the
+    /// instance ID (e.g. `"dram-1"`).
+    fn id_suffix(&self) -> String;
+
+    /// Human-readable device name (e.g. `"ENE DRAM SMBus Controller"`).
+    fn name(&self) -> &str;
+
+    /// Transport location string (e.g. `"/dev/i2c-1 @ 0x71"`).
+    fn location(&self) -> &str;
+
+    /// Canonical mode names supported by this device.
+    fn supported_modes(&self) -> &'static [&'static str];
+
+    /// Applies a strongly typed device mode to this verified device.
+    fn apply_mode(&mut self, mode: Self::Mode) -> Result<(), BoxError>;
+}
+
+/// Object-safe device handle allowing heterogeneous devices in a single registry.
+///
+/// Automatically implemented for every [`Device`].
+pub trait DynDevice {
+    /// Hardware category of this device.
+    fn device_type(&self) -> DeviceType;
+    /// Stable hardware-derived instance suffix.
+    fn id_suffix(&self) -> String;
+    /// Human-readable device name.
+    fn name(&self) -> &str;
+    /// Transport location string.
+    fn location(&self) -> &str;
+    /// Canonical mode names supported by this device.
+    fn supported_modes(&self) -> &'static [&'static str];
+    /// Parses `mode` with the device's `Mode` type without touching hardware.
+    fn validate_mode(&self, mode: &str) -> Result<(), BoxError>;
+    /// Parses a mode string using the device's own `Mode` type and applies it.
+    fn apply_mode_str(&mut self, mode: &str) -> Result<(), BoxError>;
+}
+
+impl<D: Device> DynDevice for D {
+    fn device_type(&self) -> DeviceType {
+        Device::device_type(self)
+    }
+
+    fn id_suffix(&self) -> String {
+        Device::id_suffix(self)
+    }
+
+    fn name(&self) -> &str {
+        Device::name(self)
+    }
+
+    fn location(&self) -> &str {
+        Device::location(self)
+    }
+
+    fn supported_modes(&self) -> &'static [&'static str] {
+        Device::supported_modes(self)
+    }
+
+    fn validate_mode(&self, mode: &str) -> Result<(), BoxError> {
+        mode.parse::<D::Mode>()
+            .map(|_| ())
+            .map_err(|error| Box::new(error) as BoxError)
+    }
+
+    fn apply_mode_str(&mut self, mode: &str) -> Result<(), BoxError> {
+        let parsed = mode
+            .parse::<D::Mode>()
+            .map_err(|error| Box::new(error) as BoxError)?;
+        Device::apply_mode(self, parsed)
+    }
+}

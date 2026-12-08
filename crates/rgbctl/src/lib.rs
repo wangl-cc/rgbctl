@@ -1,17 +1,19 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
-//! Hardware-access building blocks for controlling allowlisted RGB devices.
+//! Core library for safe, OpenRGB-derived RGB hardware discovery and control.
 //!
-//! The library owns device identifiers, desired states, hardware matching,
-//! and controller access. Command-line parsing and process-level error
-//! reporting belong to the `rgbctl` binary.
+//! Architecture layers:
+//! - [`bus`]: shared OS transport discovery, cooperative locking, and I/O traits.
+//! - [`device`]: [`Device`] trait (with per-device associated `Mode`), [`DynDevice`] type-erased
+//!   handle, and [`DeviceType`].
+//! - `drivers`: protocol drivers and hardware detectors (e.g. ENE SMBus DRAM).
+//! - [`registry`]: [`DeviceRegistry`] orchestrating discovery, [`DeviceSelector`] matching, and
+//!   coordinated mode application.
 
-#![forbid(unsafe_code)]
+pub mod bus;
+pub mod device;
+mod drivers;
+pub mod error;
+pub mod registry;
 
-mod domain;
-mod hardware;
-
-pub use domain::{
-    DeviceId, DeviceState, ParseDeviceIdError, ParseDeviceStateError, ParseStateError, State,
-};
-pub use hardware::{ApplyProgress, DeviceController, Error, ErrorKind, RetryDisposition};
+pub use device::{Device, DeviceType, DynDevice};
+pub use error::{Error, RetryDisposition};
+pub use registry::{DeviceRegistry, DeviceSelector, DeviceSummary, ParseDeviceSelectorError};
