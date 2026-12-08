@@ -16,7 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use thiserror::Error;
 
 pub(crate) const SYSFS_I2C_DEVICES: &str = "/sys/bus/i2c/devices";
@@ -103,7 +103,7 @@ fn lock_error(path: &Path, source: Errno) -> SmbusError {
 
 /// Cooperative non-blocking exclusive lock on a `/dev/i2c-*` device node.
 ///
-/// Shared via `Rc<BusLock>` among all device instances residing on the same
+/// Shared via `Arc<BusLock>` among all device instances residing on the same
 /// physical SMBus within a single `rgbctl` process.
 pub struct BusLock {
     _file: File,
@@ -141,7 +141,7 @@ pub trait SmbusIo {
 /// Linux `/dev/i2c-*` target bound to a single 7-bit address and sharing the bus lock.
 pub struct LinuxSmbusTarget {
     device: LinuxI2CDevice,
-    _bus_lock: Rc<BusLock>,
+    _bus_lock: Arc<BusLock>,
 }
 
 impl SmbusIo for LinuxSmbusTarget {
@@ -164,7 +164,7 @@ impl SmbusIo for LinuxSmbusTarget {
 pub struct SmbusBus {
     path: PathBuf,
     adapter_name: String,
-    lock: Rc<BusLock>,
+    lock: Arc<BusLock>,
 }
 
 impl SmbusBus {
@@ -193,22 +193,20 @@ impl SmbusBus {
             })?;
         Ok(LinuxSmbusTarget {
             device,
-            _bus_lock: Rc::clone(&self.lock),
+            _bus_lock: Arc::clone(&self.lock),
         })
     }
 }
 
-fn is_candidate_dimm_smbus_name(name: &str) -> bool {
-    name.starts_with("smbus piix4 adapter port 0") || name.starts_with("smbus i801 adapter")
-}
-
-fn is_supported_dimm_smbus_adapter(name: &str, pci_vendor: &str) -> bool {
-    match pci_vendor {
+fn expected_pci_vendor(name: &str) -> Option<&'static str> {
+    if name.starts_with("smbus piix4 adapter port 0") {
         // AMD FCH / PIIX4 primary DIMM SMBus port (excludes auxiliary port 2).
-        "0x1022" => name.starts_with("smbus piix4 adapter port 0"),
+        Some("0x1022")
+    } else if name.starts_with("smbus i801 adapter") {
         // Intel ICH/PCH SMBus controller (i2c-i801).
-        "0x8086" => name.starts_with("smbus i801 adapter"),
-        _ => false,
+        Some("0x8086")
+    } else {
+        None
     }
 }
 
@@ -243,11 +241,11 @@ pub(crate) fn discover_dimm_buses_in(
         let Ok(name) = normalized_sysfs_value(&adapter_path.join("name")) else {
             continue;
         };
-        if !is_candidate_dimm_smbus_name(&name) {
+        let Some(expected_vendor) = expected_pci_vendor(&name) else {
             continue;
-        }
-        let Some((vendor, _device)) =
-            pci_identity(&adapter_path).map_err(|source| SmbusError::AdapterInspect {
+        };
+        let Some(vendor) =
+            pci_vendor(&adapter_path).map_err(|source| SmbusError::AdapterInspect {
                 path: adapter_path.clone(),
                 source,
             })?
@@ -255,7 +253,7 @@ pub(crate) fn discover_dimm_buses_in(
             continue;
         };
 
-        if is_supported_dimm_smbus_adapter(&name, &vendor) {
+        if vendor == expected_vendor {
             matches.push((bus_num, dev_root.join(file_name), name));
         }
     }
@@ -267,7 +265,7 @@ pub(crate) fn discover_dimm_buses_in(
     matches.sort_by_key(|(bus_num, _, _)| *bus_num);
     let mut buses = Vec::with_capacity(matches.len());
     for (_, path, adapter_name) in matches {
-        let lock = Rc::new(BusLock::acquire(&path)?);
+        let lock = Arc::new(BusLock::acquire(&path)?);
         buses.push(SmbusBus {
             path,
             adapter_name,
@@ -281,15 +279,11 @@ fn normalized_sysfs_value(path: &Path) -> io::Result<String> {
     Ok(fs::read_to_string(path)?.trim().to_ascii_lowercase())
 }
 
-fn pci_identity(adapter_path: &Path) -> io::Result<Option<(String, String)>> {
+fn pci_vendor(adapter_path: &Path) -> io::Result<Option<String>> {
     for ancestor in fs::canonicalize(adapter_path)?.ancestors() {
         let vendor_path = ancestor.join("vendor");
-        let device_path = ancestor.join("device");
-        if vendor_path.is_file() && device_path.is_file() {
-            return Ok(Some((
-                normalized_sysfs_value(&vendor_path)?,
-                normalized_sysfs_value(&device_path)?,
-            )));
+        if vendor_path.is_file() && ancestor.join("device").is_file() {
+            return normalized_sysfs_value(&vendor_path).map(Some);
         }
     }
     Ok(None)

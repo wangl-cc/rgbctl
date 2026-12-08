@@ -1,6 +1,4 @@
-use super::{
-    BusLock, SmbusError, discover_dimm_buses_in, is_supported_dimm_smbus_adapter, lock_error,
-};
+use super::{BusLock, SmbusError, discover_dimm_buses_in, expected_pci_vendor, lock_error};
 use crate::error::RetryDisposition;
 use nix::errno::Errno;
 use std::fs;
@@ -39,23 +37,20 @@ fn create_sysfs_adapter(
 
 #[test]
 fn recognizes_amd_piix4_port0_and_intel_i801_only() {
-    assert!(is_supported_dimm_smbus_adapter(
-        "smbus piix4 adapter port 0 at 0b00",
-        "0x1022",
-    ));
-    assert!(is_supported_dimm_smbus_adapter(
-        "smbus i801 adapter at f040",
-        "0x8086",
-    ));
+    assert_eq!(
+        expected_pci_vendor("smbus piix4 adapter port 0 at 0b00"),
+        Some("0x1022"),
+    );
+    assert_eq!(
+        expected_pci_vendor("smbus i801 adapter at f040"),
+        Some("0x8086"),
+    );
     // Auxiliary port 2 and GPU I2C buses must be excluded.
-    assert!(!is_supported_dimm_smbus_adapter(
-        "smbus piix4 adapter port 2 at 0b00",
-        "0x1022",
-    ));
-    assert!(!is_supported_dimm_smbus_adapter(
-        "nvidia i2c adapter 0 at 1:00.0",
-        "0x10de",
-    ));
+    assert_eq!(
+        expected_pci_vendor("smbus piix4 adapter port 2 at 0b00"),
+        None,
+    );
+    assert_eq!(expected_pci_vendor("nvidia i2c adapter 0 at 1:00.0"), None);
 }
 
 #[test]

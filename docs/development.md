@@ -15,7 +15,7 @@ crates/
 │       ├── registry_tests.rs
 │       ├── bus/
 │       │   ├── mod.rs
-│       │   ├── smbus.rs     # Shared SMBus discovery, Rc<BusLock>, and SmbusIo
+│       │   ├── smbus.rs     # Shared SMBus discovery, Arc<BusLock>, and SmbusIo
 │       │   └── smbus_tests.rs
 │       └── drivers/
 │           ├── mod.rs
@@ -30,7 +30,7 @@ crates/
 
 ## Core abstractions
 
-1. **Shared Bus Layer (`bus::smbus`)**: Like OpenRGB's `i2c_smbus_interface`, `bus::smbus` owns sysfs adapter discovery, cooperative `flock` locking (`Rc<BusLock>` shared across all DIMMs on the same physical bus), and the `SmbusIo` trait.
+1. **Shared Bus Layer (`bus::smbus`)**: Like OpenRGB's `i2c_smbus_interface`, `bus::smbus` owns sysfs adapter discovery, cooperative `flock` locking (`Arc<BusLock>` shared across all DIMMs on the same physical bus), and the `SmbusIo` trait.
 2. **Per-Device `Device` Trait & Associated `Mode` (`device`)**:
    - `DeviceType` (`#[non_exhaustive]`, currently `dram`, extended as new drivers are added) classifies hardware categories rather than pretending a category is a unique ID.
    - Each physical controller implements `Device` with its own `type Mode: FromStr`, `supported_modes()`, and a stable hardware-derived `id_suffix()` (for ENE DRAM: `address - 0x70`, yielding `dram-1` and `dram-3` so adding or removing other DIMMs never shifts IDs).
@@ -72,7 +72,7 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
      echo "$(basename "$dev"): name='$name' path='$real'"
    done
    ```
-2. **Add bus support (if needed)** in `crates/rgbctl/src/bus/` (for example extending `is_supported_dimm_smbus_adapter` or adding a USB HID bus module).
+2. **Add bus support (if needed)** in `crates/rgbctl/src/bus/` (for example extending `expected_pci_vendor` or adding a USB HID bus module).
 3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived compatibility checks.
 4. **Register the detector** in `DeviceRegistry::discover()` in `crates/rgbctl/src/registry.rs`.
 5. **Verify** with `sudo rgbctl list` and `sudo rgbctl probe <target>` before applying any mode.
