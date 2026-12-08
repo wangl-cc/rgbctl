@@ -51,9 +51,9 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
 
 ### Drivers
 
-| Driver | Device type | Candidate targets | Modes | Verified hardware |
+| Driver | Device type | Candidate targets | Modes | Verification status |
 | --- | --- | --- | --- | --- |
-| `drivers::ene` | `dram` | `0x70..=0x76` | `off`, `rainbow` | 2x ADATA/XPG D500G 32 GB DDR5 (`AX5U6000C3032G-DW500G`) on MSI MPG B850 EDGE TI WIFI |
+| `drivers::ene` | `dram` | `0x70..=0x76` | `off`, `rainbow` | Verified on real hardware (DDR5 ENE RGB DIMMs on AMD AM5) |
 
 ## Safety & protocol boundaries
 
