@@ -10,8 +10,8 @@ crates/
 │   └── src/
 │       ├── lib.rs           # Public API exports
 │       ├── error.rs         # Driver-agnostic Error and RetryDisposition
-│       ├── device.rs        # DeviceType, Device trait (associated Mode), DynDevice
-│       ├── registry.rs      # DeviceRegistry, DeviceSelector, coordinated mode apply
+│       ├── device.rs        # Hardware identities, Device trait and DynDevice
+│       ├── registry.rs      # Discovery and coordinated mode application
 │       ├── registry_tests.rs
 │       ├── bus/
 │       │   ├── mod.rs
@@ -24,7 +24,8 @@ crates/
 └── rgbctl-cli/              # Binary crate (`rgbctl`)
     ├── src/
     │   ├── main.rs          # Command dispatch, error chains, and exit codes
-    │   └── cli.rs           # clap commands & systemd TARGET:MODE parser
+    │   ├── cli.rs           # clap commands & systemd TARGET:MODE parser
+    │   └── target.rs        # Target syntax, names, and matching
     └── tests/cli.rs         # End-to-end CLI argument & exit-code tests
 ```
 
@@ -32,11 +33,15 @@ crates/
 
 1. **Shared Bus Layer (`bus::smbus`)**: Like OpenRGB's `i2c_smbus_interface`, `bus::smbus` owns sysfs adapter discovery, cooperative `flock` locking (`Arc<BusLock>` shared across all DIMMs on the same physical bus), and the `SmbusIo` trait.
 2. **Per-Device `Device` Trait & Associated `Mode` (`device`)**:
-   - `DeviceType` (`#[non_exhaustive]`, currently `dram`, extended as new drivers are added) classifies hardware categories rather than pretending a category is a unique ID.
-   - Each physical controller implements `Device` with its own `type Mode: FromStr`, `supported_modes()`, and a stable hardware-derived `id_suffix()` (for ENE DRAM: `address - 0x70`, yielding `dram-1` and `dram-3` so adding or removing other DIMMs never shifts IDs).
+   - `DeviceType` classifies hardware categories. `DeviceId` combines the category with a hardware-derived suffix.
+   - Each physical controller implements `Device` with its own `type Mode: FromStr`, `supported_modes()`, and a stable `id_suffix()`. ENE DRAM uses `address - 0x70`, so adding or removing other DIMMs on the same bus preserves the suffix.
    - `DynDevice` has a blanket `impl<D: Device> DynDevice for D`, letting `DeviceRegistry` store heterogeneous devices without wrapper boilerplate.
-3. **Protocol Detectors & Drivers (`drivers`)**: Each driver module provides a detector that verifies hardware compatibility on a shared bus before constructing any `Device` instance, so unverified hardware is never exposed.
-4. **Registry Orchestration (`registry`)**: `DeviceRegistry::discover()` collects verified devices, builds `<device_type>-<id_suffix>` IDs, parses `DeviceSelector` targets (`dram`, `dram-1`, `all`), and validates `validate_mode()` across **all** selected devices before issuing any writes.
+3. **Protocol Detectors & Drivers (`drivers`)**: Each driver module provides a detector that verifies hardware compatibility on a shared bus before constructing any `Device` instance, so unverified hardware is never controlled. Empty addresses and foreign devices are ignored. Incompatible firmware and failed transfers are reported as `UnavailableDevice` with their cause. A first read that fails with `ENXIO` counts as an empty address. This is best effort, because `i2c-i801` also returns `ENXIO` for some communication timeouts.
+4. **Registry (`registry`)**. `DeviceRegistry::discover()` collects verified and unavailable devices. `DeviceRegistry::apply()` takes a predicate over `DeviceId`. Before writing, it fails if a matching device is unverified or rejects the requested mode. It reports completed devices if a write fails. Known-incompatible devices are skipped unless nothing else matches.
+
+Only the registry, device identities and summaries, unavailable devices, and errors are public. Buses, drivers, and the `Device` traits are internal, and transport errors are wrapped in the opaque `DiscoveryError`.
+
+The CLI defines target names such as `dram`, `dram-1`, and `all`. It turns a target into that predicate and reports when an explicit target matches no device.
 
 ## Supported buses and hardware
 
@@ -58,7 +63,7 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
 ## Safety & protocol boundaries
 
 - **Scoped bus discovery**: only known DIMM/chipset SMBus host controllers are opened; SPD EEPROMs (`0x50..=0x57`), ENE `0x77` address remapping, DDR5 SPD page switching (`0x0B`), and persistent NVM save registers (`0x80F8`, `0x80F9`) are never used.
-- **Read-first detection**: `drivers::ene` verifies all 16 read-only signature bytes (`0xA0..=0xAF`) before issuing the indirect register-select write (`write_word_data(0x00, 0x1030)`) required by the ENE protocol to check and exclude `"Micron\0"` firmware.
+- **Read-first detection**: `drivers::ene` verifies all 16 read-only signature bytes (`0xA0..=0xAF`) before issuing the indirect register-select write (`write_word_data(0x00, 0x1030u16.swap_bytes())`) required by the ENE protocol to check and exclude `"Micron\0"` firmware.
 - **Concurrency limits**: `BusLock` (`flock` on `/dev/i2c-*`) only serializes `rgbctl` instances with each other and cannot protect multi-step SMBus sequences against external tools (OpenRGB, vendor software, `sensors-detect`) or kernel drivers.
 - **No automatic retry on hardware I/O**: only pre-access OS conditions (missing SMBus adapter, missing `/dev/i2c-*`, busy `flock`) return `RetryDisposition::AfterDelay` (`75`).
 
@@ -73,9 +78,10 @@ Only known DIMM/chipset SMBus host controllers are opened (GPU DDC, Thunderbolt,
    done
    ```
 2. **Add bus support (if needed)** in `crates/rgbctl/src/bus/` (for example extending `expected_pci_vendor` or adding a USB HID bus module).
-3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived compatibility checks.
+3. **Implement `Device` and a detector** in `crates/rgbctl/src/drivers/<protocol>.rs`, defining the device's own `Mode` type and OpenRGB-derived compatibility checks. Return an `UnavailableDevice` for a candidate that is incompatible or whose identification failed.
 4. **Register the detector** in `DeviceRegistry::discover()` in `crates/rgbctl/src/registry.rs`.
-5. **Verify** the discovered devices and their supported modes with `sudo rgbctl list`. Pass a target to restrict the listing before applying a mode.
+5. **Name new device types** in `crates/rgbctl-cli/src/target.rs` if you added a `DeviceType`. The compiler enforces `device_type_name()`, but not the `DEVICE_TYPES` list that makes the type selectable.
+6. **Verify** the discovered devices and their supported modes with `sudo rgbctl list`. Pass a target to restrict the listing before applying a mode.
 
 ## Build and install
 

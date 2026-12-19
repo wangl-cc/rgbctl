@@ -16,6 +16,8 @@ sudo systemctl enable --now rgbctl@dram:off.service
 
 Because `rgbctl` exits immediately and `Restart=no`, `systemctl status` showing `inactive (dead)` after a successful run is normal. `RestartForceExitStatus=75` retries only temporary pre-access errors (e.g. SMBus/udev not yet ready or busy `flock`).
 
+If a matching device cannot be verified because an SMBus transfer failed, the service fails without changing any lighting and is not retried. Run `sudo rgbctl list` to see the affected device and the cause. This check is best effort: on Intel SMBus controllers, a DIMM that times out on its first read looks like an empty slot and is left unchanged without an error.
+
 To switch boot modes, disable the current instance before enabling the new one:
 
 ```bash

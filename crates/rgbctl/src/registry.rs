@@ -1,90 +1,19 @@
-//! Device discovery, target selection, and coordinated mode application.
+//! Device discovery and coordinated mode application to caller-selected devices.
 
-use std::{fmt, str::FromStr};
-
-use thiserror::Error;
+use std::sync::Arc;
 
 use crate::{
     bus::smbus::SmbusBus,
-    device::{DeviceType, DynDevice},
+    device::{DeviceId, DynDevice, UnavailableDevice, UnavailableReason},
     drivers::ene::EneDramDevice,
     error::Error,
 };
 
-/// Target selector matching either all devices of a [`DeviceType`] (e.g. `"dram"`),
-/// a single instance ID (e.g. `"dram-1"`), or `"all"`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DeviceSelector {
-    /// Select every discovered device.
-    All,
-    /// Select every discovered device of a given [`DeviceType`].
-    Type(DeviceType),
-    /// Select one specific discovered device by instance ID (e.g. `"dram-1"`).
-    Id(String),
-}
-
-impl DeviceSelector {
-    fn matches(&self, id: &str, device_type: DeviceType) -> bool {
-        match self {
-            Self::All => true,
-            Self::Type(expected_type) => device_type == *expected_type,
-            Self::Id(expected_id) => id == expected_id,
-        }
-    }
-}
-
-impl fmt::Display for DeviceSelector {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::All => formatter.write_str("all"),
-            Self::Type(device_type) => device_type.fmt(formatter),
-            Self::Id(id) => formatter.write_str(id),
-        }
-    }
-}
-
-/// Returned when a device selector string is empty or malformed.
-#[derive(Debug, Eq, Error, PartialEq)]
-pub enum ParseDeviceSelectorError {
-    /// The selector was empty.
-    #[error("device target cannot be empty")]
-    Empty,
-    /// The selector did not match a known device type or `TYPE-SUFFIX` instance ID.
-    #[error(
-        "unsupported device target {0:?}; expected 'all', a device type (e.g. dram), or an instance ID (e.g. dram-1)"
-    )]
-    Invalid(String),
-}
-
-impl FromStr for DeviceSelector {
-    type Err = ParseDeviceSelectorError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.is_empty() {
-            return Err(ParseDeviceSelectorError::Empty);
-        }
-        if value == "all" {
-            return Ok(Self::All);
-        }
-        if let Ok(device_type) = value.parse::<DeviceType>() {
-            return Ok(Self::Type(device_type));
-        }
-        if let Some((prefix, suffix)) = value.split_once('-') {
-            if prefix.parse::<DeviceType>().is_ok() && !suffix.is_empty() && !suffix.contains('/') {
-                return Ok(Self::Id(value.to_owned()));
-            }
-        }
-        Err(ParseDeviceSelectorError::Invalid(value.to_owned()))
-    }
-}
-
 /// Immutable metadata snapshot for one discovered and verified RGB device.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceSummary {
-    /// Registry-assigned instance ID derived from device type and hardware slot (e.g. `"dram-1"`).
-    pub id: String,
-    /// Hardware category of the device.
-    pub device_type: DeviceType,
+    /// Hardware identity of the device.
+    pub id: DeviceId,
     /// Human-readable device name.
     pub name: String,
     /// Transport location string.
@@ -93,121 +22,158 @@ pub struct DeviceSummary {
     pub supported_modes: &'static [&'static str],
 }
 
-struct DeviceEntry {
-    id: String,
-    device: Box<dyn DynDevice>,
-}
-
-impl DeviceEntry {
-    fn summary(&self) -> DeviceSummary {
-        DeviceSummary {
-            id: self.id.clone(),
-            device_type: self.device.device_type(),
-            name: self.device.name().to_owned(),
-            location: self.device.location().to_owned(),
-            supported_modes: self.device.supported_modes(),
+impl DeviceSummary {
+    fn from_device(device: &dyn DynDevice) -> Self {
+        Self {
+            id: device.id(),
+            name: device.name().to_owned(),
+            location: device.location().to_owned(),
+            supported_modes: device.supported_modes(),
         }
     }
 }
 
-/// Collection of discovered, verified hardware devices with coordinated mode application.
+/// Snapshot of the hardware devices found by one discovery.
+///
+/// Devices added or removed later are not reflected. While the registry holds a
+/// verified device, it also holds the exclusive lock on that device's bus, so
+/// discovery in any other `rgbctl` process fails with a retryable error.
+/// Long-running callers should drop the registry between operations.
 pub struct DeviceRegistry {
-    entries: Vec<DeviceEntry>,
+    devices: Vec<Box<dyn DynDevice>>,
+    unavailable: Vec<UnavailableDevice>,
 }
 
 impl DeviceRegistry {
     /// Discovers and verifies all supported RGB devices across safe system buses.
+    ///
+    /// This accesses hardware and blocks until every candidate address has been
+    /// probed. Probing does not change lighting, but after a device matches its
+    /// read-only signature, checking its firmware requires register-select writes.
+    ///
+    /// Each bus is locked before it is probed. The lock excludes only other
+    /// `rgbctl` processes. It does not stop OpenRGB, vendor software, or kernel
+    /// drivers from using the same bus.
+    ///
+    /// Incompatible firmware or a failed transfer at one address does not fail
+    /// discovery. [`Self::unavailable`] reports the affected device instead.
+    ///
+    /// An address that does not answer its first read is treated as empty. This is
+    /// best effort: Intel SMBus controllers report some communication timeouts the
+    /// same way, so a device that times out at that moment is missed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Discovery`] when no supported bus exists, or when a bus
+    /// cannot be inspected, locked, or opened.
     pub fn discover() -> Result<Self, Error> {
         let buses = SmbusBus::discover_dimm_buses()?;
 
-        let mut devices: Vec<Box<dyn DynDevice>> = Vec::new();
+        let mut registry = Self {
+            devices: Vec::new(),
+            unavailable: Vec::new(),
+        };
         for bus in &buses {
-            for device in EneDramDevice::detect(bus)? {
-                devices.push(Box::new(device));
+            registry.add_candidates(EneDramDevice::detect(bus)?);
+        }
+        Ok(registry)
+    }
+
+    fn add_candidates<D: DynDevice + 'static>(
+        &mut self,
+        candidates: Vec<Result<D, UnavailableDevice>>,
+    ) {
+        for candidate in candidates {
+            match candidate {
+                Ok(device) => self.devices.push(Box::new(device)),
+                Err(device) => self.unavailable.push(device),
             }
         }
-
-        Ok(Self::from_devices(devices))
     }
 
-    pub(crate) fn from_devices(devices: Vec<Box<dyn DynDevice>>) -> Self {
-        let entries = devices
-            .into_iter()
-            .map(|device| DeviceEntry {
-                id: format!("{}-{}", device.device_type(), device.id_suffix()),
-                device,
-            })
-            .collect();
-        Self { entries }
-    }
-
-    /// Returns metadata summaries for every discovered device in deterministic order.
+    /// Returns metadata summaries for every verified device in discovery order.
     pub fn summaries(&self) -> Vec<DeviceSummary> {
-        self.entries.iter().map(DeviceEntry::summary).collect()
+        self.devices
+            .iter()
+            .map(|device| DeviceSummary::from_device(device.as_ref()))
+            .collect()
     }
 
-    fn matching_indices(&self, selector: &DeviceSelector) -> Result<Vec<usize>, Error> {
-        let indices: Vec<usize> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| selector.matches(&entry.id, entry.device.device_type()))
-            .map(|(index, _)| index)
+    /// Returns the detected or suspected devices that cannot be controlled, in
+    /// discovery order.
+    pub fn unavailable(&self) -> &[UnavailableDevice] {
+        &self.unavailable
+    }
+
+    /// Applies `mode` to every device whose identity satisfies `matches`.
+    ///
+    /// Validates mode support across all matching devices before changing their
+    /// lighting, then applies the mode and returns summaries in discovery order.
+    /// When no device matches, this returns an empty result without validating
+    /// the mode, so callers that require a match must check for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] before changing any lighting when a matching
+    /// device is [`UnavailableReason::Unverified`], because skipping it could
+    /// silently leave part of the selection unchanged. A matching device that is
+    /// [`UnavailableReason::Incompatible`] is skipped when a verified device
+    /// matches, and causes the same error when no matching device is verified or
+    /// unverified.
+    ///
+    /// Returns [`Error::UnsupportedMode`] before changing any lighting when a
+    /// matching device rejects `mode`.
+    ///
+    /// Returns [`Error::Apply`] on the first write failure, with the number of
+    /// devices completed before it. Earlier devices remain changed, and the
+    /// failing device may have received part of its register sequence.
+    pub fn apply(
+        &mut self,
+        matches: impl Fn(&DeviceId) -> bool,
+        mode: &str,
+    ) -> Result<Vec<DeviceSummary>, Error> {
+        let mut devices: Vec<_> = self
+            .devices
+            .iter_mut()
+            .filter(|device| matches(&device.id()))
             .collect();
 
-        if indices.is_empty() {
-            return Err(Error::NoMatchingDevices {
-                selector: selector.to_string(),
+        let blocking = self
+            .unavailable
+            .iter()
+            .filter(|device| matches(&device.id))
+            .filter(|device| match device.reason {
+                UnavailableReason::Unverified => true,
+                UnavailableReason::Incompatible => devices.is_empty(),
+            })
+            // A failed verification is the more actionable cause, so report it first.
+            .min_by_key(|device| device.reason == UnavailableReason::Incompatible);
+        if let Some(device) = blocking {
+            return Err(Error::Unavailable {
+                id: device.id.clone(),
+                source: Arc::clone(&device.source),
             });
         }
 
-        Ok(indices)
-    }
-
-    /// Returns summaries for all discovered devices matching `selector`.
-    pub fn select(&self, selector: &DeviceSelector) -> Result<Vec<DeviceSummary>, Error> {
-        let indices = self.matching_indices(selector)?;
-        Ok(indices
-            .into_iter()
-            .map(|index| self.entries[index].summary())
-            .collect())
-    }
-
-    /// Validates mode support across all matching devices before applying `mode`
-    /// to each one.
-    pub fn apply(
-        &mut self,
-        selector: &DeviceSelector,
-        mode: &str,
-    ) -> Result<Vec<DeviceSummary>, Error> {
-        let indices = self.matching_indices(selector)?;
-
-        // Ensure every matched target accepts the mode before writing any device.
-        for &index in &indices {
-            let entry = &self.entries[index];
-            entry
-                .device
+        for device in &devices {
+            device
                 .validate_mode(mode)
                 .map_err(|source| Error::UnsupportedMode {
-                    id: entry.id.clone(),
+                    id: device.id(),
                     source,
                 })?;
         }
 
-        let total_devices = indices.len();
+        let total_devices = devices.len();
         let mut applied = Vec::with_capacity(total_devices);
-        for index in indices {
-            let entry = &mut self.entries[index];
-            entry
-                .device
-                .apply_mode_str(mode)
-                .map_err(|source| Error::Apply {
-                    id: entry.id.clone(),
-                    completed_devices: applied.len(),
-                    total_devices,
-                    source,
-                })?;
-            applied.push(entry.summary());
+        for (completed_devices, device) in devices.iter_mut().enumerate() {
+            device.apply_mode_str(mode).map_err(|source| Error::Apply {
+                id: device.id(),
+                completed_devices,
+                total_devices,
+                source,
+            })?;
+            applied.push(DeviceSummary::from_device(device.as_ref()));
         }
 
         Ok(applied)

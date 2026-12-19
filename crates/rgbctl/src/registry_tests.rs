@@ -1,10 +1,10 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, error::Error as StdError, io, rc::Rc, sync::Arc};
 
 use thiserror::Error;
 
-use super::{DeviceRegistry, DeviceSelector, ParseDeviceSelectorError};
+use super::DeviceRegistry;
 use crate::{
-    device::{Device, DeviceType},
+    device::{Device, DeviceId, DeviceType, UnavailableDevice, UnavailableReason},
     error::BoxError,
 };
 
@@ -129,117 +129,179 @@ impl Device for OffOnlyDevice {
 }
 
 #[test]
-fn parses_type_instance_and_all_selectors() {
-    assert_eq!("all".parse(), Ok(DeviceSelector::All));
-    assert_eq!("dram".parse(), Ok(DeviceSelector::Type(DeviceType::Dram)));
-    assert_eq!(
-        "dram-1".parse(),
-        Ok(DeviceSelector::Id("dram-1".to_owned()))
-    );
-    assert_eq!(
-        "dram-0000:01:00.0".parse(),
-        Ok(DeviceSelector::Id("dram-0000:01:00.0".to_owned()))
-    );
-    assert_eq!(
-        "dram-1-4.2".parse(),
-        Ok(DeviceSelector::Id("dram-1-4.2".to_owned()))
-    );
-}
-
-#[test]
-fn rejects_invalid_selectors() {
-    assert_eq!(
-        "".parse::<DeviceSelector>(),
-        Err(ParseDeviceSelectorError::Empty)
-    );
-    assert!(matches!(
-        "unknown".parse::<DeviceSelector>(),
-        Err(ParseDeviceSelectorError::Invalid(_))
-    ));
-    assert!(matches!(
-        "dram-".parse::<DeviceSelector>(),
-        Err(ParseDeviceSelectorError::Invalid(_))
-    ));
-    assert!(matches!(
-        "dram/1".parse::<DeviceSelector>(),
-        Err(ParseDeviceSelectorError::Invalid(_))
-    ));
-}
-
-#[test]
-fn uses_hardware_suffixes_and_supports_type_and_instance_selection() {
+fn applies_only_matching_devices_in_discovery_order() {
     let applied = Rc::new(RefCell::new(Vec::new()));
-    let mut registry = DeviceRegistry::from_devices(vec![
-        Box::new(FakeDevice {
+    let mut registry = DeviceRegistry {
+        devices: vec![
+            Box::new(FakeDevice {
+                device_type: DeviceType::Dram,
+                id_suffix: "1",
+                location: "0x71",
+                fail_apply: false,
+                applied: Rc::clone(&applied),
+            }),
+            Box::new(FakeDevice {
+                device_type: DeviceType::Dram,
+                id_suffix: "3",
+                location: "0x73",
+                fail_apply: false,
+                applied: Rc::clone(&applied),
+            }),
+        ],
+        unavailable: Vec::new(),
+    };
+
+    let summaries = registry.summaries();
+    assert_eq!(summaries[0].id.suffix, "1");
+    assert_eq!(summaries[1].id.suffix, "3");
+
+    let completed = registry.apply(|id| id.suffix == "3", "off").unwrap();
+    assert_eq!(completed, vec![summaries[1].clone()]);
+    assert_eq!(*applied.borrow(), vec!["0x73"]);
+
+    applied.borrow_mut().clear();
+    assert_eq!(registry.apply(|_| true, "off").unwrap(), summaries);
+    assert_eq!(*applied.borrow(), vec!["0x71", "0x73"]);
+
+    applied.borrow_mut().clear();
+    assert!(registry.apply(|_| false, "off").unwrap().is_empty());
+    assert!(applied.borrow().is_empty());
+}
+
+fn unavailable(suffix: &str, reason: UnavailableReason) -> UnavailableDevice {
+    UnavailableDevice {
+        id: DeviceId {
+            device_type: DeviceType::Dram,
+            suffix: suffix.to_owned(),
+        },
+        location: format!("0x7{suffix}"),
+        reason,
+        source: Arc::new(io::Error::other("injected probe failure")),
+    }
+}
+
+fn registry_with_unavailable(
+    reason: UnavailableReason,
+    applied: &Rc<RefCell<Vec<String>>>,
+) -> DeviceRegistry {
+    DeviceRegistry {
+        devices: vec![Box::new(FakeDevice {
             device_type: DeviceType::Dram,
             id_suffix: "1",
             location: "0x71",
             fail_apply: false,
-            applied: Rc::clone(&applied),
-        }),
-        Box::new(FakeDevice {
-            device_type: DeviceType::Dram,
-            id_suffix: "3",
-            location: "0x73",
-            fail_apply: false,
-            applied: Rc::clone(&applied),
-        }),
-    ]);
+            applied: Rc::clone(applied),
+        })],
+        unavailable: vec![unavailable("3", reason)],
+    }
+}
 
-    let summaries = registry.summaries();
-    assert_eq!(summaries[0].id, "dram-1");
-    assert_eq!(summaries[1].id, "dram-3");
-
-    let selected = registry
-        .select(&DeviceSelector::Type(DeviceType::Dram))
-        .unwrap();
-    assert_eq!(selected.len(), 2);
-
-    let one = registry
-        .apply(&DeviceSelector::Id("dram-3".to_owned()), "off")
-        .unwrap();
-    assert_eq!(one.len(), 1);
-    assert_eq!(*applied.borrow(), vec!["0x73"]);
-
-    applied.borrow_mut().clear();
-    let all_dram = registry
-        .apply(&DeviceSelector::Type(DeviceType::Dram), "off")
-        .unwrap();
-    assert_eq!(all_dram.len(), 2);
-    assert_eq!(*applied.borrow(), vec!["0x71", "0x73"]);
+fn assert_unavailable(error: &crate::Error) {
+    assert!(matches!(error, crate::Error::Unavailable { id, .. } if id.suffix == "3"));
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "injected probe failure"
+    );
+    assert_eq!(error.retry_disposition(), crate::RetryDisposition::Never);
 }
 
 #[test]
-fn select_rejects_unmatched_target() {
-    let registry = DeviceRegistry::from_devices(Vec::new());
-    let error = registry
-        .select(&DeviceSelector::Type(DeviceType::Dram))
-        .unwrap_err();
-    assert!(matches!(error, crate::Error::NoMatchingDevices { .. }));
-    assert!(error.to_string().contains("no discovered devices matched"));
+fn detected_candidates_keep_unavailable_devices() {
+    let mut registry = DeviceRegistry {
+        devices: Vec::new(),
+        unavailable: Vec::new(),
+    };
+    registry.add_candidates(vec![
+        Err(unavailable("0", UnavailableReason::Incompatible)),
+        Ok(FakeDevice {
+            device_type: DeviceType::Dram,
+            id_suffix: "1",
+            location: "0x71",
+            fail_apply: false,
+            applied: Rc::default(),
+        }),
+        Err(unavailable("3", UnavailableReason::Unverified)),
+    ]);
+
+    let verified: Vec<_> = registry
+        .summaries()
+        .into_iter()
+        .map(|d| d.id.suffix)
+        .collect();
+    assert_eq!(verified, ["1"]);
+    let unavailable: Vec<_> = registry
+        .unavailable()
+        .iter()
+        .map(|device| (device.id.suffix.as_str(), device.reason))
+        .collect();
+    assert_eq!(unavailable, [
+        ("0", UnavailableReason::Incompatible),
+        ("3", UnavailableReason::Unverified),
+    ]);
+}
+
+#[test]
+fn unverified_device_is_reported_before_an_incompatible_one() {
+    let mut registry = DeviceRegistry {
+        devices: Vec::new(),
+        unavailable: vec![
+            unavailable("2", UnavailableReason::Incompatible),
+            unavailable("3", UnavailableReason::Unverified),
+        ],
+    };
+    assert_unavailable(&registry.apply(|_| true, "off").unwrap_err());
+}
+
+#[test]
+fn unverified_match_rejects_the_batch_before_any_write() {
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let mut registry = registry_with_unavailable(UnavailableReason::Unverified, &applied);
+
+    assert_unavailable(&registry.apply(|_| true, "off").unwrap_err());
+    assert!(applied.borrow().is_empty());
+
+    // An unverified device outside the selection does not block other devices.
+    assert_eq!(
+        registry.apply(|id| id.suffix == "1", "off").unwrap().len(),
+        1
+    );
+    assert_eq!(*applied.borrow(), vec!["0x71"]);
+}
+
+#[test]
+fn incompatible_match_fails_only_when_no_other_device_matches() {
+    let applied = Rc::new(RefCell::new(Vec::new()));
+    let mut registry = registry_with_unavailable(UnavailableReason::Incompatible, &applied);
+
+    assert_unavailable(&registry.apply(|id| id.suffix == "3", "off").unwrap_err());
+    assert!(applied.borrow().is_empty());
+
+    assert_eq!(registry.apply(|_| true, "off").unwrap().len(), 1);
+    assert_eq!(*applied.borrow(), vec!["0x71"]);
 }
 
 #[test]
 fn mixed_mode_support_rejects_before_writing_earlier_devices() {
     let applied = Rc::new(RefCell::new(Vec::new()));
-    let mut registry = DeviceRegistry::from_devices(vec![
-        Box::new(FakeDevice {
-            device_type: DeviceType::Dram,
-            id_suffix: "1",
-            location: "0x71",
-            fail_apply: false,
-            applied: Rc::clone(&applied),
-        }),
-        Box::new(OffOnlyDevice {
-            id_suffix: "3",
-            location: "0x73",
-            applied: Rc::clone(&applied),
-        }),
-    ]);
+    let mut registry = DeviceRegistry {
+        devices: vec![
+            Box::new(FakeDevice {
+                device_type: DeviceType::Dram,
+                id_suffix: "1",
+                location: "0x71",
+                fail_apply: false,
+                applied: Rc::clone(&applied),
+            }),
+            Box::new(OffOnlyDevice {
+                id_suffix: "3",
+                location: "0x73",
+                applied: Rc::clone(&applied),
+            }),
+        ],
+        unavailable: Vec::new(),
+    };
 
-    let error = registry
-        .apply(&DeviceSelector::Type(DeviceType::Dram), "pulse")
-        .unwrap_err();
+    let error = registry.apply(|_| true, "pulse").unwrap_err();
     assert!(error.to_string().contains("unsupported lighting mode"));
     assert!(
         applied.borrow().is_empty(),
@@ -250,33 +312,34 @@ fn mixed_mode_support_rejects_before_writing_earlier_devices() {
 #[test]
 fn group_apply_failure_reports_completed_device_progress_and_stops() {
     let applied = Rc::new(RefCell::new(Vec::new()));
-    let mut registry = DeviceRegistry::from_devices(vec![
-        Box::new(FakeDevice {
-            device_type: DeviceType::Dram,
-            id_suffix: "1",
-            location: "0x71",
-            fail_apply: false,
-            applied: Rc::clone(&applied),
-        }),
-        Box::new(FakeDevice {
-            device_type: DeviceType::Dram,
-            id_suffix: "2",
-            location: "0x72",
-            fail_apply: true,
-            applied: Rc::clone(&applied),
-        }),
-        Box::new(FakeDevice {
-            device_type: DeviceType::Dram,
-            id_suffix: "3",
-            location: "0x73",
-            fail_apply: false,
-            applied: Rc::clone(&applied),
-        }),
-    ]);
+    let mut registry = DeviceRegistry {
+        devices: vec![
+            Box::new(FakeDevice {
+                device_type: DeviceType::Dram,
+                id_suffix: "1",
+                location: "0x71",
+                fail_apply: false,
+                applied: Rc::clone(&applied),
+            }),
+            Box::new(FakeDevice {
+                device_type: DeviceType::Dram,
+                id_suffix: "2",
+                location: "0x72",
+                fail_apply: true,
+                applied: Rc::clone(&applied),
+            }),
+            Box::new(FakeDevice {
+                device_type: DeviceType::Dram,
+                id_suffix: "3",
+                location: "0x73",
+                fail_apply: false,
+                applied: Rc::clone(&applied),
+            }),
+        ],
+        unavailable: Vec::new(),
+    };
 
-    let error = registry
-        .apply(&DeviceSelector::Type(DeviceType::Dram), "off")
-        .unwrap_err();
+    let error = registry.apply(|_| true, "off").unwrap_err();
     assert!(matches!(
         error,
         crate::Error::Apply {
@@ -284,11 +347,11 @@ fn group_apply_failure_reports_completed_device_progress_and_stops() {
             completed_devices: 1,
             total_devices: 3,
             ..
-        } if id == "dram-2"
+        } if id == &(DeviceId { device_type: DeviceType::Dram, suffix: "2".to_owned() })
     ));
     assert_eq!(
         error.to_string(),
-        "dram-2: mode application failed (after 1/3 completed devices)"
+        "mode application failed (after 1/3 completed devices)"
     );
     assert_eq!(*applied.borrow(), vec!["0x71"]);
 }

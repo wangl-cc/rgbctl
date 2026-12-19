@@ -5,50 +5,50 @@
 //! [`Device`] with its own associated [`Device::Mode`] type, declares a
 //! [`DeviceType`], and provides a stable hardware-derived [`Device::id_suffix`].
 
-use std::{error::Error as StdError, fmt, str::FromStr};
-
-use thiserror::Error;
+use std::{error::Error as StdError, str::FromStr, sync::Arc};
 
 use crate::error::BoxError;
 
 /// Hardware category of an RGB device (modeled after OpenRGB's `device_type`).
+///
+/// Deliberately exhaustive: a frontend that names categories must fail to
+/// compile when one is added, rather than present the new hardware as unknown.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[non_exhaustive]
 pub enum DeviceType {
     /// RGB DRAM module controller.
     Dram,
 }
 
-impl DeviceType {
-    /// Returns the canonical lowercase `snake_case` CLI prefix for this device type
-    /// (without `-`, so `TYPE-SUFFIX` instance IDs split unambiguously on the first `-`).
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Dram => "dram",
-        }
-    }
+/// Hardware category and hardware-derived identifier for a device.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceId {
+    /// Hardware category of the device.
+    pub device_type: DeviceType,
+    /// Driver-supplied identifier within the device's hardware scope.
+    pub suffix: String,
 }
 
-impl fmt::Display for DeviceType {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
+/// Detected or suspected device that cannot be controlled.
+#[derive(Clone, Debug)]
+pub struct UnavailableDevice {
+    /// Hardware identity of the device.
+    pub id: DeviceId,
+    /// Transport location string.
+    pub location: String,
+    /// Why the device cannot be controlled.
+    pub reason: UnavailableReason,
+    /// Driver-specific cause.
+    pub source: Arc<dyn StdError + Send + Sync + 'static>,
 }
 
-/// Returned when a device type name is not recognized.
-#[derive(Debug, Eq, Error, PartialEq)]
-#[error("unknown device type {0:?}")]
-pub struct ParseDeviceTypeError(String);
-
-impl FromStr for DeviceType {
-    type Err = ParseDeviceTypeError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "dram" => Ok(Self::Dram),
-            _ => Err(ParseDeviceTypeError(value.to_owned())),
-        }
-    }
+/// Why a detected or suspected device cannot be controlled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnavailableReason {
+    /// The device was identified and is known to be unsupported.
+    Incompatible,
+    /// A transfer failed before the device could be identified, so it may be a
+    /// supported device.
+    Unverified,
 }
 
 /// Strongly typed hardware device with a device-specific `Mode` type.
@@ -61,9 +61,7 @@ pub trait Device {
     /// Hardware category of this device.
     fn device_type(&self) -> DeviceType;
 
-    /// Stable, hardware-derived suffix (such as DIMM slot index `"1"` / `"3"`
-    /// or PCI BDF `"0000:01:00.0"`) combined with [`DeviceType`] to form the
-    /// instance ID (e.g. `"dram-1"`).
+    /// Stable, hardware-derived suffix, such as a DIMM slot offset or PCI address.
     fn id_suffix(&self) -> String;
 
     /// Human-readable device name (e.g. `"ENE DRAM SMBus Controller"`).
@@ -83,6 +81,14 @@ pub trait Device {
 ///
 /// Automatically implemented for every [`Device`].
 pub trait DynDevice {
+    /// Hardware identity of this device.
+    fn id(&self) -> DeviceId {
+        DeviceId {
+            device_type: self.device_type(),
+            suffix: self.id_suffix(),
+        }
+    }
+
     /// Hardware category of this device.
     fn device_type(&self) -> DeviceType;
     /// Stable hardware-derived instance suffix.

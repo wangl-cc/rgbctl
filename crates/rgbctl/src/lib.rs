@@ -1,19 +1,19 @@
 //! Core library for safe, OpenRGB-derived RGB hardware discovery and control.
 //!
-//! Architecture layers:
-//! - [`bus`]: shared OS transport discovery, cooperative locking, and I/O traits.
-//! - [`device`]: [`Device`] trait (with per-device associated `Mode`), [`DynDevice`] type-erased
-//!   handle, and [`DeviceType`].
-//! - `drivers`: protocol drivers and hardware detectors (e.g. ENE SMBus DRAM).
-//! - [`registry`]: [`DeviceRegistry`] orchestrating discovery, [`DeviceSelector`] matching, and
-//!   coordinated mode application.
+//! [`DeviceRegistry::discover`] finds and verifies supported devices,
+//! [`DeviceRegistry::summaries`] describes them, and [`DeviceRegistry::apply`]
+//! changes the ones that the caller selects by [`DeviceId`].
+//!
+//! Bus transports and protocol drivers are internal. The library never accesses
+//! SPD EEPROMs, remaps device addresses, or writes lighting state to persistent
+//! controller storage.
 
-pub mod bus;
-pub mod device;
+mod bus;
+mod device;
 mod drivers;
-pub mod error;
-pub mod registry;
+mod error;
+mod registry;
 
-pub use device::{Device, DeviceType, DynDevice};
-pub use error::{Error, RetryDisposition};
-pub use registry::{DeviceRegistry, DeviceSelector, DeviceSummary, ParseDeviceSelectorError};
+pub use device::{DeviceId, DeviceType, UnavailableDevice, UnavailableReason};
+pub use error::{DiscoveryError, Error, RetryDisposition};
+pub use registry::{DeviceRegistry, DeviceSummary};

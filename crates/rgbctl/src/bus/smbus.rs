@@ -144,6 +144,10 @@ pub trait SmbusIo {
     fn write_word_data(&mut self, register: u8, value: u16) -> Result<(), Self::Error>;
     /// SMBus `write_byte_data(register, value)`.
     fn write_byte_data(&mut self, register: u8, value: u8) -> Result<(), Self::Error>;
+
+    /// Returns whether `error` is how the transport reports an address without a
+    /// device. The transport may report some other failures the same way.
+    fn is_no_response(error: &Self::Error) -> bool;
 }
 
 /// Linux `/dev/i2c-*` target bound to a single 7-bit address and sharing the bus lock.
@@ -166,12 +170,18 @@ impl SmbusIo for LinuxSmbusTarget {
     fn write_byte_data(&mut self, register: u8, value: u8) -> Result<(), Self::Error> {
         self.device.smbus_write_byte_data(register, value)
     }
+
+    fn is_no_response(error: &Self::Error) -> bool {
+        // `i2c-piix4` and `i2c-i801` both report a missing ACK as `ENXIO`, and use
+        // other codes for collisions and a busy controller. `i2c-i801` also reports
+        // a device communication timeout as `ENXIO`, so this cannot prove absence.
+        has_errno(error, Errno::ENXIO)
+    }
 }
 
 /// Discovered and exclusively locked SMBus host adapter.
 pub struct SmbusBus {
     path: PathBuf,
-    adapter_name: String,
     lock: Arc<BusLock>,
 }
 
@@ -186,13 +196,8 @@ impl SmbusBus {
         &self.path
     }
 
-    /// Returns the normalized sysfs adapter name.
-    pub fn adapter_name(&self) -> &str {
-        &self.adapter_name
-    }
-
     /// Opens a single 7-bit target address on this locked SMBus.
-    pub fn open_target(&self, address: u16) -> Result<LinuxSmbusTarget, SmbusError> {
+    fn open_target(&self, address: u16) -> Result<LinuxSmbusTarget, SmbusError> {
         let device =
             LinuxI2CDevice::new(&self.path, address).map_err(|source| SmbusError::TargetOpen {
                 path: self.path.clone(),
@@ -214,17 +219,20 @@ impl SmbusBus {
     pub fn try_open_target(&self, address: u16) -> Result<Option<LinuxSmbusTarget>, SmbusError> {
         match self.open_target(address) {
             Ok(target) => Ok(Some(target)),
-            Err(SmbusError::TargetOpen { source, .. }) if is_target_busy(&source) => Ok(None),
+            Err(SmbusError::TargetOpen { source, .. }) if has_errno(&source, Errno::EBUSY) => {
+                Ok(None)
+            }
             Err(error) => Err(error),
         }
     }
 }
 
-fn is_target_busy(error: &LinuxI2CError) -> bool {
-    match error {
-        LinuxI2CError::Errno(code) => *code == Errno::EBUSY as i32,
-        LinuxI2CError::Io(source) => source.raw_os_error() == Some(Errno::EBUSY as i32),
-    }
+fn has_errno(error: &LinuxI2CError, expected: Errno) -> bool {
+    let code = match error {
+        LinuxI2CError::Errno(code) => Some(*code),
+        LinuxI2CError::Io(source) => source.raw_os_error(),
+    };
+    code == Some(expected as i32)
 }
 
 fn expected_pci_vendor(name: &str) -> Option<&'static str> {
@@ -243,7 +251,7 @@ pub(crate) fn discover_dimm_buses_in(
     sysfs_root: &Path,
     dev_root: &Path,
 ) -> Result<Vec<SmbusBus>, SmbusError> {
-    let mut matches: Vec<(u32, PathBuf, String)> = Vec::new();
+    let mut matches: Vec<(u32, PathBuf)> = Vec::new();
 
     let entries = fs::read_dir(sysfs_root).map_err(|source| SmbusError::AdapterDirectory {
         path: sysfs_root.to_owned(),
@@ -283,7 +291,7 @@ pub(crate) fn discover_dimm_buses_in(
         };
 
         if vendor == expected_vendor {
-            matches.push((bus_num, dev_root.join(file_name), name));
+            matches.push((bus_num, dev_root.join(file_name)));
         }
     }
 
@@ -291,15 +299,11 @@ pub(crate) fn discover_dimm_buses_in(
         return Err(SmbusError::NoAdapterFound);
     }
 
-    matches.sort_by_key(|(bus_num, ..)| *bus_num);
+    matches.sort_by_key(|(bus_num, _)| *bus_num);
     let mut buses = Vec::with_capacity(matches.len());
-    for (_, path, adapter_name) in matches {
+    for (_, path) in matches {
         let lock = Arc::new(BusLock::acquire(&path)?);
-        buses.push(SmbusBus {
-            path,
-            adapter_name,
-            lock,
-        });
+        buses.push(SmbusBus { path, lock });
     }
     Ok(buses)
 }

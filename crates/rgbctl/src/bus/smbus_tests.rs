@@ -9,7 +9,8 @@ use i2cdev::linux::LinuxI2CError;
 use nix::errno::Errno;
 
 use super::{
-    BusLock, SmbusError, discover_dimm_buses_in, expected_pci_vendor, is_target_busy, lock_error,
+    BusLock, LinuxSmbusTarget, SmbusError, SmbusIo, discover_dimm_buses_in, expected_pci_vendor,
+    has_errno, lock_error,
 };
 use crate::error::RetryDisposition;
 
@@ -173,15 +174,38 @@ fn only_explicit_pre_access_conditions_are_retryable() {
 }
 
 #[test]
-fn detects_busy_target_open_errors_only() {
-    assert!(is_target_busy(&LinuxI2CError::Errno(Errno::EBUSY as i32)));
-    assert!(is_target_busy(&LinuxI2CError::Io(
-        io::Error::from_raw_os_error(Errno::EBUSY as i32)
+fn matches_errno_in_either_i2c_error_representation() {
+    for (code, expected) in [(Errno::EBUSY, true), (Errno::EACCES, false)] {
+        let code = code as i32;
+        assert_eq!(
+            has_errno(&LinuxI2CError::Errno(code), Errno::EBUSY),
+            expected
+        );
+        assert_eq!(
+            has_errno(
+                &LinuxI2CError::Io(io::Error::from_raw_os_error(code)),
+                Errno::EBUSY
+            ),
+            expected
+        );
+    }
+    assert!(!has_errno(
+        &LinuxI2CError::Io(io::Error::from(io::ErrorKind::PermissionDenied)),
+        Errno::EBUSY
+    ));
+}
+
+#[test]
+fn only_a_missing_ack_counts_as_no_response() {
+    assert!(LinuxSmbusTarget::is_no_response(&LinuxI2CError::Errno(
+        Errno::ENXIO as i32
     )));
-    assert!(!is_target_busy(&LinuxI2CError::Errno(Errno::EACCES as i32)));
-    assert!(!is_target_busy(&LinuxI2CError::Io(io::Error::from(
-        io::ErrorKind::PermissionDenied
-    ))));
+    for code in [Errno::EIO, Errno::EAGAIN, Errno::EBUSY, Errno::ETIMEDOUT] {
+        assert!(
+            !LinuxSmbusTarget::is_no_response(&LinuxI2CError::Errno(code as i32)),
+            "{code}"
+        );
+    }
 }
 
 #[test]

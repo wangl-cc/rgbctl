@@ -1,14 +1,66 @@
 //! One-shot CLI frontend for `rgbctl`.
 
 mod cli;
+mod target;
 
-use std::{error::Error as StdError, process::ExitCode};
+use std::{error::Error as StdError, fmt, process::ExitCode};
 
 use clap::Parser;
 use cli::Command;
-use rgbctl::{DeviceRegistry, DeviceSelector, RetryDisposition};
+use rgbctl::{
+    DeviceRegistry, DeviceSummary, RetryDisposition, UnavailableDevice, UnavailableReason,
+};
+
+use crate::target::{DeviceSelector, device_name, device_type_name};
 
 const EXIT_TEMPFAIL: u8 = 75;
+
+#[derive(Debug)]
+enum CommandError {
+    Core(rgbctl::Error),
+    NoMatchingDevices(String),
+}
+
+impl CommandError {
+    fn retry_disposition(&self) -> RetryDisposition {
+        match self {
+            Self::Core(error) => error.retry_disposition(),
+            Self::NoMatchingDevices(_) => RetryDisposition::Never,
+        }
+    }
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(
+                error @ (rgbctl::Error::Unavailable { id, .. }
+                | rgbctl::Error::UnsupportedMode { id, .. }
+                | rgbctl::Error::Apply { id, .. }),
+            ) => write!(formatter, "{}: {error}", device_name(id)),
+            Self::Core(error) => error.fmt(formatter),
+            Self::NoMatchingDevices(target) => {
+                write!(formatter, "no discovered devices matched target {target:?}")
+            }
+        }
+    }
+}
+
+impl StdError for CommandError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self {
+            // `Display` already includes the core message, so continue with its cause.
+            Self::Core(error) => error.source(),
+            Self::NoMatchingDevices(_) => None,
+        }
+    }
+}
+
+impl From<rgbctl::Error> for CommandError {
+    fn from(error: rgbctl::Error) -> Self {
+        Self::Core(error)
+    }
+}
 
 fn main() -> ExitCode {
     let result = match Command::parse() {
@@ -25,38 +77,120 @@ fn main() -> ExitCode {
     }
 }
 
-fn list(target: Option<&DeviceSelector>) -> Result<(), rgbctl::Error> {
+fn list(target: Option<&DeviceSelector>) -> Result<(), CommandError> {
     let registry = DeviceRegistry::discover()?;
-    let summaries = match target {
-        Some(target) => registry.select(target)?,
-        None => registry.summaries(),
-    };
-    if summaries.is_empty() {
-        println!("no supported RGB devices found");
-    }
-    for device in summaries {
-        println!(
-            "{} [{}]: {} ({}) modes=[{}]",
-            device.id,
-            device.device_type,
+    print!(
+        "{}",
+        render_list(&registry.summaries(), registry.unavailable(), target)?
+    );
+    Ok(())
+}
+
+fn set(target: &DeviceSelector, mode: &str) -> Result<(), CommandError> {
+    let mut registry = DeviceRegistry::discover()?;
+    let result = registry.apply(|id| target.matches(id), mode);
+    eprint!(
+        "{}",
+        render_skipped(&result, registry.unavailable(), target)
+    );
+    print!("{}", render_set(&result?, target, mode)?);
+    Ok(())
+}
+
+/// Renders the devices matching `target`, or every device when there is no target.
+///
+/// Unavailable devices count as matches, so that their cause can be inspected.
+fn render_list(
+    devices: &[DeviceSummary],
+    unavailable: &[UnavailableDevice],
+    target: Option<&DeviceSelector>,
+) -> Result<String, CommandError> {
+    let selected = |id| target.is_none_or(|target| target.matches(id));
+    let mut output = String::new();
+    for device in devices.iter().filter(|device| selected(&device.id)) {
+        output += &format!(
+            "{} [{}]: {} ({}) modes=[{}]\n",
+            device_name(&device.id),
+            device_type_name(device.id.device_type),
             device.name,
             device.location,
             device.supported_modes.join(", ")
         );
     }
-    Ok(())
+    for device in unavailable.iter().filter(|device| selected(&device.id)) {
+        output += &describe_unavailable(device);
+        output.push('\n');
+    }
+    match target {
+        Some(target) if output.is_empty() => {
+            Err(CommandError::NoMatchingDevices(target.to_string()))
+        }
+        None if output.is_empty() => Ok("no supported RGB devices found\n".to_owned()),
+        _ => Ok(output),
+    }
 }
 
-fn set(target: &DeviceSelector, mode: &str) -> Result<(), rgbctl::Error> {
-    let mut registry = DeviceRegistry::discover()?;
-    let applied = registry.apply(target, mode)?;
-    for device in applied {
-        println!(
-            "set: OK ({}={mode}; {}; {})",
-            device.id, device.name, device.location
-        );
+/// Renders warnings for the incompatible devices that `set` left out.
+///
+/// A failed write still warrants them, because its progress counts only the
+/// devices that were attempted. Failures before the first write do not.
+fn render_skipped(
+    result: &Result<Vec<DeviceSummary>, rgbctl::Error>,
+    unavailable: &[UnavailableDevice],
+    target: &DeviceSelector,
+) -> String {
+    if !matches!(result, Ok(_) | Err(rgbctl::Error::Apply { .. })) {
+        return String::new();
     }
-    Ok(())
+    unavailable
+        .iter()
+        .filter(|device| device.reason == UnavailableReason::Incompatible)
+        .filter(|device| target.matches(&device.id))
+        .map(|device| format!("warning: skipped {}\n", describe_unavailable(device)))
+        .collect()
+}
+
+/// Describes an unavailable device and its full cause on one line.
+fn describe_unavailable(device: &UnavailableDevice) -> String {
+    let reason = match device.reason {
+        UnavailableReason::Incompatible => "incompatible",
+        UnavailableReason::Unverified => "unverified",
+    };
+    let mut description = format!(
+        "{} [{}]: {reason} ({}): {}",
+        device_name(&device.id),
+        device_type_name(device.id.device_type),
+        device.location,
+        device.source
+    );
+    let mut source = device.source.source();
+    while let Some(cause) = source {
+        description += &format!(": {cause}");
+        source = cause.source();
+    }
+    description
+}
+
+/// Renders the devices changed by `set`, rejecting a target that matched none.
+fn render_set(
+    applied: &[DeviceSummary],
+    target: &DeviceSelector,
+    mode: &str,
+) -> Result<String, CommandError> {
+    if applied.is_empty() {
+        return Err(CommandError::NoMatchingDevices(target.to_string()));
+    }
+    Ok(applied
+        .iter()
+        .map(|device| {
+            format!(
+                "set: OK ({}={mode}; {}; {})\n",
+                device_name(&device.id),
+                device.name,
+                device.location
+            )
+        })
+        .collect())
 }
 
 fn report_error(error: &(dyn StdError + 'static)) {
@@ -76,22 +210,5 @@ fn runtime_exit_code(disposition: RetryDisposition) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::process::ExitCode;
-
-    use rgbctl::RetryDisposition;
-
-    use super::runtime_exit_code;
-
-    #[test]
-    fn retry_dispositions_map_to_the_process_protocol() {
-        assert_eq!(
-            runtime_exit_code(RetryDisposition::Never),
-            ExitCode::from(1)
-        );
-        assert_eq!(
-            runtime_exit_code(RetryDisposition::AfterDelay),
-            ExitCode::from(75)
-        );
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;

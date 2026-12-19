@@ -1,9 +1,8 @@
 use std::error::Error;
 
 use clap::{Args, Parser, builder::Styles};
-use rgbctl::DeviceSelector;
 
-use crate::EXIT_TEMPFAIL;
+use crate::{EXIT_TEMPFAIL, target::DeviceSelector};
 
 #[derive(Clone, Debug, Eq, PartialEq, Parser)]
 #[command(

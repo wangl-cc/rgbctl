@@ -3,12 +3,12 @@ use std::{cell::RefCell, collections::HashMap, error::Error as StdError, fmt, rc
 use super::{
     CANDIDATE_ADDRESSES, ENE_COMMAND_READ, ENE_COMMAND_REGISTER, ENE_COMMAND_VALUE,
     ENE_REGISTER_APPLY, ENE_REGISTER_DIRECT, ENE_REGISTER_DIRECTION, ENE_REGISTER_MICRON_CHECK,
-    ENE_REGISTER_MODE, ENE_REGISTER_SPEED, ENE_SIGNATURE_LEN, ENE_SIGNATURE_START, EneDramDevice,
-    EneError, EneMode, MICRON_FIRMWARE_MARKER,
+    ENE_REGISTER_MODE, ENE_REGISTER_SPEED, ENE_SIGNATURE_START, EneDramDevice, EneError, EneMode,
+    MICRON_FIRMWARE_MARKER,
 };
 use crate::{
     bus::smbus::SmbusIo,
-    device::{Device, DeviceType},
+    device::{Device, DeviceType, UnavailableDevice, UnavailableReason},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -141,6 +141,10 @@ impl SmbusIo for MockSmbus {
             value,
         })
     }
+
+    fn is_no_response(error: &Self::Error) -> bool {
+        matches!(error, MockError::NoAck)
+    }
 }
 
 fn mock_device(address: u16, state: Rc<RefCell<MockBusState>>) -> EneDramDevice<MockSmbus> {
@@ -151,11 +155,9 @@ fn mock_device(address: u16, state: Rc<RefCell<MockBusState>>) -> EneDramDevice<
     )
 }
 
+/// Expected signature reads, written out so that they do not follow the driver's constants.
 fn signature_reads(address: u16) -> impl Iterator<Item = Operation> {
-    (0..ENE_SIGNATURE_LEN).map(move |offset| Operation::Read {
-        address,
-        register: ENE_SIGNATURE_START + offset,
-    })
+    (0xA0..=0xAF).map(move |register| Operation::Read { address, register })
 }
 
 fn firmware_read(address: u16, register: u16) -> [Operation; 2] {
@@ -238,11 +240,31 @@ fn off_and_rainbow_issue_expected_volatile_register_sequences() {
     }
 }
 
-fn detect_mock(state: &Rc<RefCell<MockBusState>>) -> Vec<EneDramDevice<MockSmbus>> {
-    EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
-        Ok(Some(MockSmbus::new(address, Rc::clone(state))))
-    })
-    .unwrap()
+type Candidate = Result<EneDramDevice<MockSmbus>, UnavailableDevice>;
+
+fn partition(
+    candidates: Vec<Candidate>,
+) -> (Vec<EneDramDevice<MockSmbus>>, Vec<UnavailableDevice>) {
+    let mut devices = Vec::new();
+    let mut unavailable = Vec::new();
+    for candidate in candidates {
+        match candidate {
+            Ok(device) => devices.push(device),
+            Err(device) => unavailable.push(device),
+        }
+    }
+    (devices, unavailable)
+}
+
+fn detect_mock(
+    state: &Rc<RefCell<MockBusState>>,
+) -> (Vec<EneDramDevice<MockSmbus>>, Vec<UnavailableDevice>) {
+    partition(
+        EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
+            Ok(Some(MockSmbus::new(address, Rc::clone(state))))
+        })
+        .unwrap(),
+    )
 }
 
 #[test]
@@ -253,9 +275,10 @@ fn signature_mismatch_skips_device_before_any_indirect_register_write() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_mock(&state);
+    let (devices, unavailable) = detect_mock(&state);
 
     assert!(devices.is_empty());
+    assert!(unavailable.is_empty(), "foreign devices must be ignored");
     assert!(
         state
             .borrow()
@@ -276,10 +299,14 @@ fn micron_firmware_is_rejected_during_detection_without_state_writes() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_mock(&state);
+    let (devices, unavailable) = detect_mock(&state);
 
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].id_suffix(), "1");
+    assert_eq!(unavailable.len(), 1);
+    assert_eq!(unavailable[0].id.suffix, "3");
+    assert_eq!(unavailable[0].location, "/dev/mock-i2c @ 0x73");
+    assert_eq!(unavailable[0].reason, UnavailableReason::Incompatible);
 
     let mut expected = signature_reads(0x71).collect::<Vec<_>>();
     expected.extend(firmware_read(0x71, ENE_REGISTER_MICRON_CHECK));
@@ -303,34 +330,107 @@ fn micron_prefix_without_nul_is_accepted_by_detector() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_mock(&state);
+    let (devices, unavailable) = detect_mock(&state);
 
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].id_suffix(), "1");
+    assert!(unavailable.is_empty());
 }
 
 #[test]
-fn firmware_read_failure_rejects_candidate_without_state_writes() {
-    let failed_operation = Operation::Read {
-        address: 0x71,
-        register: ENE_COMMAND_READ,
-    };
-    let state = Rc::new(RefCell::new(MockBusState {
-        populated_addresses: Some(vec![0x71]),
-        fail_on: Some(failed_operation),
-        ..MockBusState::default()
-    }));
+fn failed_transfers_report_an_unverified_device_without_state_writes() {
+    for (failed_operation, message) in [
+        (
+            Operation::Read {
+                address: 0x73,
+                register: ENE_SIGNATURE_START,
+            },
+            "signature read failed at 0x73, register 0xA0",
+        ),
+        (
+            Operation::Read {
+                address: 0x73,
+                register: 0xA8,
+            },
+            "signature read failed at 0x73, register 0xA8",
+        ),
+        (
+            Operation::WriteWord {
+                address: 0x73,
+                register: ENE_COMMAND_REGISTER,
+                value: ENE_REGISTER_MICRON_CHECK.swap_bytes(),
+            },
+            "firmware register-select failed at 0x73, register 0x1030",
+        ),
+        (
+            Operation::Read {
+                address: 0x73,
+                register: ENE_COMMAND_READ,
+            },
+            "firmware read failed at 0x73, register 0x1030",
+        ),
+    ] {
+        let state = Rc::new(RefCell::new(MockBusState {
+            populated_addresses: Some(vec![0x71, 0x73]),
+            fail_on: Some(failed_operation.clone()),
+            ..MockBusState::default()
+        }));
 
-    let devices = detect_mock(&state);
+        let (devices, unavailable) = detect_mock(&state);
 
-    assert!(devices.is_empty());
-    assert!(
-        state
-            .borrow()
-            .operations
-            .iter()
-            .all(|operation| !matches!(operation, Operation::WriteByte { .. }))
-    );
+        assert_eq!(devices.len(), 1, "{message}");
+        assert_eq!(devices[0].id_suffix(), "1");
+        assert_eq!(unavailable.len(), 1, "{message}");
+        assert_eq!(unavailable[0].id.suffix, "3");
+        assert_eq!(unavailable[0].reason, UnavailableReason::Unverified);
+        assert_eq!(unavailable[0].source.to_string(), message);
+        assert_eq!(
+            unavailable[0].source.source().unwrap().to_string(),
+            "injected SMBus failure"
+        );
+        // Addresses after 0x73 are empty, so nothing may follow the failed transfer.
+        assert_eq!(state.borrow().operations.last(), Some(&failed_operation));
+    }
+}
+
+#[test]
+fn device_that_stops_responding_after_its_first_answer_is_unverified() {
+    struct Vanishing(u8);
+
+    impl SmbusIo for Vanishing {
+        type Error = MockError;
+
+        fn read_byte_data(&mut self, register: u8) -> Result<u8, Self::Error> {
+            self.0 += 1;
+            if self.0 == 1 {
+                Ok(register - ENE_SIGNATURE_START)
+            } else {
+                Err(MockError::NoAck)
+            }
+        }
+
+        fn write_word_data(&mut self, _: u8, _: u16) -> Result<(), Self::Error> {
+            panic!("an unverified device must not be written")
+        }
+
+        fn write_byte_data(&mut self, _: u8, _: u8) -> Result<(), Self::Error> {
+            panic!("an unverified device must not be written")
+        }
+
+        fn is_no_response(error: &Self::Error) -> bool {
+            MockSmbus::is_no_response(error)
+        }
+    }
+
+    let candidates = EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
+        Ok((address == 0x71).then_some(Vanishing(0)))
+    })
+    .unwrap();
+
+    assert_eq!(candidates.len(), 1);
+    let device = candidates.into_iter().next().unwrap().err().unwrap();
+    assert_eq!(device.id.suffix, "1");
+    assert_eq!(device.reason, UnavailableReason::Unverified);
 }
 
 #[test]
@@ -369,8 +469,10 @@ fn detector_discovers_multiple_dimms_and_skips_empty_or_incompatible_slots() {
         ..MockBusState::default()
     }));
 
-    let devices = detect_mock(&state);
+    let (devices, unavailable) = detect_mock(&state);
 
+    assert_eq!(unavailable.len(), 1);
+    assert_eq!(unavailable[0].id.suffix, "2");
     assert_eq!(devices.len(), 2);
     assert_eq!(devices[0].device_type(), DeviceType::Dram);
     assert_eq!(devices[0].id_suffix(), "1");
@@ -387,15 +489,18 @@ fn skips_kernel_owned_busy_addresses_without_aborting_detection() {
         ..MockBusState::default()
     }));
 
-    let devices = EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
-        if address == 0x70 {
-            Ok(None)
-        } else {
-            Ok(Some(MockSmbus::new(address, Rc::clone(&state))))
-        }
-    })
-    .unwrap();
+    let (devices, unavailable) = partition(
+        EneDramDevice::detect_in("/dev/mock-i2c", |address| -> Result<_, MockError> {
+            if address == 0x70 {
+                Ok(None)
+            } else {
+                Ok(Some(MockSmbus::new(address, Rc::clone(&state))))
+            }
+        })
+        .unwrap(),
+    );
 
+    assert!(unavailable.is_empty());
     assert_eq!(devices.len(), 2);
     assert_eq!(devices[0].id_suffix(), "1");
     assert_eq!(devices[1].id_suffix(), "3");

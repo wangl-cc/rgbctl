@@ -1,7 +1,8 @@
 use clap::{Parser, error::ErrorKind};
-use rgbctl::{DeviceSelector, DeviceType, ParseDeviceSelectorError};
+use rgbctl::{DeviceId, DeviceType};
 
 use super::{Command, TargetMode, parse_instance};
+use crate::target::{DeviceSelector, ParseDeviceSelectorError};
 
 fn parse(args: &[&str]) -> Result<Command, clap::Error> {
     Command::try_parse_from(std::iter::once("rgbctl").chain(args.iter().copied()))
@@ -14,7 +15,10 @@ fn lists_all_devices_or_matches_a_target() {
         target: Some(DeviceSelector::Type(DeviceType::Dram)),
     });
     assert_eq!(parse(&["list", "dram-1"]).unwrap(), Command::List {
-        target: Some(DeviceSelector::Id("dram-1".to_owned())),
+        target: Some(DeviceSelector::Id(DeviceId {
+            device_type: DeviceType::Dram,
+            suffix: "1".to_owned(),
+        })),
     });
 }
 
@@ -22,11 +26,21 @@ fn lists_all_devices_or_matches_a_target() {
 fn set_and_apply_parse_the_same_target_and_mode() {
     for (target, mode, expected_target) in [
         ("dram", "off", DeviceSelector::Type(DeviceType::Dram)),
-        ("dram-1", "rainbow", DeviceSelector::Id("dram-1".to_owned())),
+        (
+            "dram-1",
+            "rainbow",
+            DeviceSelector::Id(DeviceId {
+                device_type: DeviceType::Dram,
+                suffix: "1".to_owned(),
+            }),
+        ),
         (
             "dram-0000:01:00.0",
             "off",
-            DeviceSelector::Id("dram-0000:01:00.0".to_owned()),
+            DeviceSelector::Id(DeviceId {
+                device_type: DeviceType::Dram,
+                suffix: "0000:01:00.0".to_owned(),
+            }),
         ),
     ] {
         let expected = TargetMode {

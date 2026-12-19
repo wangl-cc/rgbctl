@@ -1,10 +1,10 @@
 //! Layered, driver-agnostic error type and conservative retry classification.
 
-use std::error::Error as StdError;
+use std::{error::Error as StdError, sync::Arc};
 
 use thiserror::Error as ThisError;
 
-use crate::bus::smbus::SmbusError;
+use crate::{bus::smbus::SmbusError, device::DeviceId};
 
 pub(crate) type BoxError = Box<dyn StdError + Send + Sync + 'static>;
 
@@ -18,38 +18,52 @@ pub enum RetryDisposition {
     AfterDelay,
 }
 
+/// Bus discovery, locking, or open failure that prevented device discovery.
+///
+/// The underlying transport error is deliberately opaque. Use the message, the
+/// source chain, and [`Error::retry_disposition`] to report or handle it.
+#[derive(Debug, ThisError)]
+#[error(transparent)]
+pub struct DiscoveryError(SmbusError);
+
 /// Layered controller or bus failure preserving retry guidance and full source chains.
+///
+/// Messages do not name the affected device. Variants that concern one device
+/// carry its [`DeviceId`], which callers should include when reporting the error.
 #[derive(Debug, ThisError)]
 #[non_exhaustive]
 pub enum Error {
-    /// SMBus adapter discovery, cooperative locking, or target open failure.
+    /// Discovery stopped before it could return any device.
     #[error(transparent)]
-    Smbus(#[from] SmbusError),
-    /// No discovered devices matched the requested target selector.
-    #[error("no discovered devices matched target {selector:?}")]
-    NoMatchingDevices {
-        /// Target selector string that matched zero devices.
-        selector: String,
+    Discovery(DiscoveryError),
+    /// A selected device cannot be controlled, so no lighting was changed.
+    #[error("device is unavailable; no lighting was changed")]
+    Unavailable {
+        /// Hardware identity of the device.
+        id: DeviceId,
+        /// Driver-specific cause recorded during discovery.
+        #[source]
+        source: Arc<dyn StdError + Send + Sync + 'static>,
     },
-    /// A matched device rejected the requested lighting mode during preflight validation.
-    #[error("{id}: unsupported lighting mode")]
+    /// A device rejected the requested lighting mode during preflight validation.
+    #[error("unsupported lighting mode")]
     UnsupportedMode {
-        /// Device instance ID.
-        id: String,
+        /// Hardware identity of the device.
+        id: DeviceId,
         /// Driver-specific mode parse error.
         #[source]
         source: BoxError,
     },
     /// Applying a validated lighting mode to a device failed.
     #[error(
-        "{id}: mode application failed (after {completed_devices}/{total_devices} completed devices)"
+        "mode application failed (after {completed_devices}/{total_devices} completed devices)"
     )]
     Apply {
-        /// Device instance ID.
-        id: String,
+        /// Hardware identity of the device that failed.
+        id: DeviceId,
         /// Number of earlier devices in the batch that already completed before this failure.
         completed_devices: usize,
-        /// Total number of matched devices in the batch.
+        /// Total number of matching devices in the batch.
         total_devices: usize,
         /// Driver-specific hardware write error.
         #[source]
@@ -57,13 +71,19 @@ pub enum Error {
     },
 }
 
+impl From<SmbusError> for Error {
+    fn from(error: SmbusError) -> Self {
+        Self::Discovery(DiscoveryError(error))
+    }
+}
+
 impl Error {
     /// Returns whether this failure occurred strictly before hardware I/O and
-    /// may safely be retried after a short delay (for example by `systemd`).
+    /// may safely be retried after a short delay.
     pub fn retry_disposition(&self) -> RetryDisposition {
         match self {
-            Self::Smbus(error) => error.retry_disposition(),
-            Self::NoMatchingDevices { .. } | Self::UnsupportedMode { .. } | Self::Apply { .. } => {
+            Self::Discovery(DiscoveryError(error)) => error.retry_disposition(),
+            Self::Unavailable { .. } | Self::UnsupportedMode { .. } | Self::Apply { .. } => {
                 RetryDisposition::Never
             }
         }
@@ -75,7 +95,21 @@ mod tests {
     use std::{error::Error as StdError, io};
 
     use super::{Error, RetryDisposition};
-    use crate::bus::smbus::SmbusError;
+    use crate::{
+        bus::smbus::SmbusError,
+        device::{DeviceId, DeviceType},
+    };
+
+    #[test]
+    fn opaque_discovery_error_keeps_the_transport_message_and_cause() {
+        let error = Error::from(SmbusError::LockOpen {
+            path: "/dev/i2c-1".into(),
+            source: io::Error::other("injected failure"),
+        });
+        assert_eq!(error.to_string(), "cannot open /dev/i2c-1 for locking");
+        assert_eq!(error.source().unwrap().to_string(), "injected failure");
+        assert_eq!(error.retry_disposition(), RetryDisposition::Never);
+    }
 
     #[test]
     fn delegates_retry_policy_from_smbus_and_preserves_device_source_chain() {
@@ -83,7 +117,10 @@ mod tests {
         assert_eq!(bus_error.retry_disposition(), RetryDisposition::AfterDelay);
 
         let apply_error = Error::Apply {
-            id: "dram-1".to_owned(),
+            id: DeviceId {
+                device_type: DeviceType::Dram,
+                suffix: "1".to_owned(),
+            },
             completed_devices: 1,
             total_devices: 2,
             source: Box::new(io::Error::other("injected failure")),
@@ -91,7 +128,7 @@ mod tests {
         assert_eq!(apply_error.retry_disposition(), RetryDisposition::Never);
         assert_eq!(
             apply_error.to_string(),
-            "dram-1: mode application failed (after 1/2 completed devices)"
+            "mode application failed (after 1/2 completed devices)"
         );
         assert_eq!(
             apply_error.source().unwrap().to_string(),

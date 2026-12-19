@@ -9,14 +9,17 @@
 //! - Performs pure read-only verification of the 16-byte ENE signature (`0xA0..=0xAF`) before
 //!   issuing the indirect register-select write (`0x00`) needed to read the `"Micron\0"` firmware
 //!   exclusion marker at `0x1030`.
+//! - Ignores empty addresses and foreign devices, but reports incompatible firmware and failed
+//!   transfers, so that an incomplete result is visible. A first read without a response counts as
+//!   an empty address, which is best effort because a timeout can look the same.
 
-use std::{fmt, str::FromStr};
+use std::{fmt, str::FromStr, sync::Arc};
 
 use thiserror::Error;
 
 use crate::{
     bus::smbus::{LinuxSmbusTarget, SmbusBus, SmbusError, SmbusIo},
-    device::{Device, DeviceType},
+    device::{Device, DeviceId, DeviceType, UnavailableDevice, UnavailableReason},
     error::BoxError,
 };
 
@@ -114,6 +117,29 @@ const SUPPORTED_MODES: &[&str] = &["off", "rainbow"];
 
 #[derive(Debug, Error)]
 pub(crate) enum EneError {
+    #[error("signature read failed at 0x{address:02X}, register 0x{register:02X}")]
+    SignatureRead {
+        address: u16,
+        register: u8,
+        #[source]
+        source: BoxError,
+    },
+    #[error("firmware register-select failed at 0x{address:02X}, register 0x{register:04X}")]
+    FirmwareSelect {
+        address: u16,
+        register: u16,
+        #[source]
+        source: BoxError,
+    },
+    #[error("firmware read failed at 0x{address:02X}, register 0x{register:04X}")]
+    FirmwareRead {
+        address: u16,
+        register: u16,
+        #[source]
+        source: BoxError,
+    },
+    #[error("known-incompatible Micron ENE firmware at 0x{address:02X}")]
+    IncompatibleMicronFirmware { address: u16 },
     #[error(
         "register-select write failed at 0x{address:02X}, register 0x{register:04X}, value 0x{value:02X} (after {completed_registers}/{total_registers} updates)"
     )]
@@ -138,6 +164,19 @@ pub(crate) enum EneError {
         #[source]
         source: BoxError,
     },
+}
+
+impl EneError {
+    fn unavailable_reason(&self) -> UnavailableReason {
+        match self {
+            Self::IncompatibleMicronFirmware { .. } => UnavailableReason::Incompatible,
+            _ => UnavailableReason::Unverified,
+        }
+    }
+}
+
+fn id_suffix(address: u16) -> String {
+    (address - ENE_BASE_ADDRESS).to_string()
 }
 
 /// One verified physical ENE SMBus DRAM controller at a single 7-bit SMBus address.
@@ -193,7 +232,7 @@ impl<T: SmbusIo> Device for EneDramDevice<T> {
     }
 
     fn id_suffix(&self) -> String {
-        (self.address - ENE_BASE_ADDRESS).to_string()
+        id_suffix(self.address)
     }
 
     fn name(&self) -> &str {
@@ -215,8 +254,11 @@ impl<T: SmbusIo> Device for EneDramDevice<T> {
 
 impl EneDramDevice<LinuxSmbusTarget> {
     /// Probes candidate ENE addresses on one locked DIMM SMBus and returns one
-    /// verified [`EneDramDevice`] per compatible DIMM slot.
-    pub(crate) fn detect(bus: &SmbusBus) -> Result<Vec<Self>, SmbusError> {
+    /// verified [`EneDramDevice`] per compatible DIMM slot, or an
+    /// [`UnavailableDevice`] when the slot is incompatible or cannot be verified.
+    pub(crate) fn detect(
+        bus: &SmbusBus,
+    ) -> Result<Vec<Result<Self, UnavailableDevice>>, SmbusError> {
         let bus_label = bus.path().display().to_string();
         Self::detect_in(&bus_label, |address| bus.try_open_target(address))
     }
@@ -226,44 +268,90 @@ impl<T: SmbusIo> EneDramDevice<T> {
     fn detect_in<E>(
         bus_label: &str,
         mut open: impl FnMut(u16) -> Result<Option<T>, E>,
-    ) -> Result<Vec<Self>, E> {
-        let mut devices = Vec::new();
+    ) -> Result<Vec<Result<Self, UnavailableDevice>>, E> {
+        let mut candidates = Vec::new();
         for &address in CANDIDATE_ADDRESSES {
             let Some(mut target) = open(address)? else {
                 continue;
             };
-            if has_ene_signature(&mut target) && is_non_micron_firmware(&mut target) {
-                let location = format!("{bus_label} @ 0x{address:02X}");
-                devices.push(Self::new(address, location, target));
+            let location = format!("{bus_label} @ 0x{address:02X}");
+            match is_compatible(address, &mut target) {
+                Ok(true) => candidates.push(Ok(Self::new(address, location, target))),
+                Ok(false) => {}
+                Err(error) => candidates.push(Err(UnavailableDevice {
+                    id: DeviceId {
+                        device_type: DeviceType::Dram,
+                        suffix: id_suffix(address),
+                    },
+                    location,
+                    reason: error.unavailable_reason(),
+                    source: Arc::new(error),
+                })),
             }
         }
-        Ok(devices)
+        Ok(candidates)
     }
 }
 
-fn has_ene_signature<T: SmbusIo>(target: &mut T) -> bool {
-    (0..ENE_SIGNATURE_LEN)
-        .all(|offset| target.read_byte_data(ENE_SIGNATURE_START + offset).ok() == Some(offset))
+/// Returns whether `target` is an ENE controller that this driver can use.
+///
+/// `Ok(false)` means that the address appears empty or belongs to a foreign device.
+/// An error means that the device is incompatible, or that a failed transfer
+/// prevented its identification.
+fn is_compatible<T: SmbusIo>(address: u16, target: &mut T) -> Result<bool, EneError> {
+    if !has_ene_signature(address, target)? {
+        return Ok(false);
+    }
+    reject_micron_firmware(address, target)?;
+    Ok(true)
 }
 
-fn is_non_micron_firmware<T: SmbusIo>(target: &mut T) -> bool {
+fn has_ene_signature<T: SmbusIo>(address: u16, target: &mut T) -> Result<bool, EneError> {
+    for offset in 0..ENE_SIGNATURE_LEN {
+        let register = ENE_SIGNATURE_START + offset;
+        match target.read_byte_data(register) {
+            Ok(actual) if actual == offset => {}
+            Ok(_) => return Ok(false),
+            // Treat a missing response as an empty address until the device has answered once.
+            // Treating it as a failure instead would reject every system with an empty slot.
+            Err(source) if offset == 0 && T::is_no_response(&source) => return Ok(false),
+            Err(source) => {
+                return Err(EneError::SignatureRead {
+                    address,
+                    register,
+                    source: Box::new(source),
+                });
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn reject_micron_firmware<T: SmbusIo>(address: u16, target: &mut T) -> Result<(), EneError> {
     for (offset, &expected) in MICRON_FIRMWARE_MARKER.iter().enumerate() {
         let register = ENE_REGISTER_MICRON_CHECK + offset as u16;
-        if target
+        target
             .write_word_data(ENE_COMMAND_REGISTER, register.swap_bytes())
-            .is_err()
-        {
-            return false;
-        }
-        match target.read_byte_data(ENE_COMMAND_READ) {
-            Ok(actual) if actual == expected => {}
-            Ok(_) => return true,
-            Err(_) => return false,
+            .map_err(|source| EneError::FirmwareSelect {
+                address,
+                register,
+                source: Box::new(source),
+            })?;
+        let actual =
+            target
+                .read_byte_data(ENE_COMMAND_READ)
+                .map_err(|source| EneError::FirmwareRead {
+                    address,
+                    register,
+                    source: Box::new(source),
+                })?;
+        if actual != expected {
+            return Ok(());
         }
     }
 
-    // Full NUL-terminated "Micron\0" marker matched: reject this incompatible firmware.
-    false
+    // The full NUL-terminated "Micron\0" marker matched.
+    Err(EneError::IncompatibleMicronFirmware { address })
 }
 
 #[cfg(test)]
