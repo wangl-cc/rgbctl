@@ -27,12 +27,14 @@ jobs:
         run: |
           rustup target add "$RUST_TARGET"
           cargo test --locked --workspace --all-features --target "$RUST_TARGET"
-      - name: Install packaging tools
+      - name: Install system tools
         run: |
           sudo apt-get update
           sudo apt-get install --yes binutils cpio rpm
-          cargo install cargo-generate-rpm --version 0.21.0 --locked
-          cargo install cargo-deb --version 2.11.0 --locked
+      - name: Install packaging tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-generate-rpm@0.21.1,cargo-deb@3.8.0
       - name: Build release assets
         run: |
           cargo build --release --locked --target "$RUST_TARGET"
