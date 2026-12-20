@@ -77,28 +77,10 @@ pub trait Device {
     fn apply_mode(&mut self, mode: Self::Mode) -> Result<(), BoxError>;
 }
 
-/// Object-safe device handle allowing heterogeneous devices in a single registry.
+/// Object-safe mode operations shared by handles for different drivers.
 ///
 /// Automatically implemented for every [`Device`].
 pub trait DynDevice {
-    /// Hardware identity of this device.
-    fn id(&self) -> DeviceId {
-        DeviceId {
-            device_type: self.device_type(),
-            suffix: self.id_suffix(),
-        }
-    }
-
-    /// Hardware category of this device.
-    fn device_type(&self) -> DeviceType;
-    /// Stable hardware-derived instance suffix.
-    fn id_suffix(&self) -> String;
-    /// Human-readable device name.
-    fn name(&self) -> &str;
-    /// Transport location string.
-    fn location(&self) -> &str;
-    /// Canonical mode names supported by this device.
-    fn supported_modes(&self) -> &'static [&'static str];
     /// Parses `mode` with the device's `Mode` type without touching hardware.
     fn validate_mode(&self, mode: &str) -> Result<(), BoxError>;
     /// Parses a mode string using the device's own `Mode` type and applies it.
@@ -106,26 +88,6 @@ pub trait DynDevice {
 }
 
 impl<D: Device> DynDevice for D {
-    fn device_type(&self) -> DeviceType {
-        Device::device_type(self)
-    }
-
-    fn id_suffix(&self) -> String {
-        Device::id_suffix(self)
-    }
-
-    fn name(&self) -> &str {
-        Device::name(self)
-    }
-
-    fn location(&self) -> &str {
-        Device::location(self)
-    }
-
-    fn supported_modes(&self) -> &'static [&'static str] {
-        Device::supported_modes(self)
-    }
-
     fn validate_mode(&self, mode: &str) -> Result<(), BoxError> {
         mode.parse::<D::Mode>()
             .map(|_| ())

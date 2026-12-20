@@ -4,7 +4,10 @@ use std::{error::Error as StdError, sync::Arc};
 
 use thiserror::Error as ThisError;
 
-use crate::{bus::smbus::SmbusError, device::DeviceId};
+use crate::{
+    bus::smbus::SmbusError,
+    device::{DeviceId, UnavailableDevice},
+};
 
 pub(crate) type BoxError = Box<dyn StdError + Send + Sync + 'static>;
 
@@ -21,10 +24,17 @@ pub enum RetryDisposition {
 /// Bus discovery, locking, or open failure that prevented device discovery.
 ///
 /// The underlying transport error is deliberately opaque. Use the message, the
-/// source chain, and [`Error::retry_disposition`] to report or handle it.
+/// source chain, and [`Self::retry_disposition`] to report or handle it.
 #[derive(Debug, ThisError)]
 #[error(transparent)]
-pub struct DiscoveryError(SmbusError);
+pub struct DiscoveryError(#[from] SmbusError);
+
+impl DiscoveryError {
+    /// Returns whether discovery may be retried after a short delay.
+    pub fn retry_disposition(&self) -> RetryDisposition {
+        self.0.retry_disposition()
+    }
+}
 
 /// Layered controller or bus failure preserving retry guidance and full source chains.
 ///
@@ -35,7 +45,7 @@ pub struct DiscoveryError(SmbusError);
 pub enum Error {
     /// Discovery stopped before it could return any device.
     #[error(transparent)]
-    Discovery(DiscoveryError),
+    Discovery(#[from] DiscoveryError),
     /// A selected device cannot be controlled, so no lighting was changed.
     #[error("device is unavailable; no lighting was changed")]
     Unavailable {
@@ -63,7 +73,7 @@ pub enum Error {
         id: DeviceId,
         /// Number of earlier devices in the batch that already completed before this failure.
         completed_devices: usize,
-        /// Total number of matching devices in the batch.
+        /// Number of verified devices selected for writing, excluding skipped devices.
         total_devices: usize,
         /// Driver-specific hardware write error.
         #[source]
@@ -71,18 +81,19 @@ pub enum Error {
     },
 }
 
-impl From<SmbusError> for Error {
-    fn from(error: SmbusError) -> Self {
-        Self::Discovery(DiscoveryError(error))
-    }
-}
-
 impl Error {
+    pub(crate) fn unavailable(device: &UnavailableDevice) -> Self {
+        Self::Unavailable {
+            id: device.id.clone(),
+            source: Arc::clone(&device.source),
+        }
+    }
+
     /// Returns whether this failure occurred strictly before hardware I/O and
     /// may safely be retried after a short delay.
     pub fn retry_disposition(&self) -> RetryDisposition {
         match self {
-            Self::Discovery(DiscoveryError(error)) => error.retry_disposition(),
+            Self::Discovery(error) => error.retry_disposition(),
             Self::Unavailable { .. } | Self::UnsupportedMode { .. } | Self::Apply { .. } => {
                 RetryDisposition::Never
             }
@@ -94,7 +105,7 @@ impl Error {
 mod tests {
     use std::{error::Error as StdError, io};
 
-    use super::{Error, RetryDisposition};
+    use super::{DiscoveryError, Error, RetryDisposition};
     use crate::{
         bus::smbus::SmbusError,
         device::{DeviceId, DeviceType},
@@ -102,10 +113,12 @@ mod tests {
 
     #[test]
     fn opaque_discovery_error_keeps_the_transport_message_and_cause() {
-        let error = Error::from(SmbusError::LockOpen {
+        let discovery = DiscoveryError::from(SmbusError::LockOpen {
             path: "/dev/i2c-1".into(),
             source: io::Error::other("injected failure"),
         });
+        assert_eq!(discovery.retry_disposition(), RetryDisposition::Never);
+        let error = Error::from(discovery);
         assert_eq!(error.to_string(), "cannot open /dev/i2c-1 for locking");
         assert_eq!(error.source().unwrap().to_string(), "injected failure");
         assert_eq!(error.retry_disposition(), RetryDisposition::Never);
@@ -113,7 +126,9 @@ mod tests {
 
     #[test]
     fn delegates_retry_policy_from_smbus_and_preserves_device_source_chain() {
-        let bus_error: Error = SmbusError::NoAdapterFound.into();
+        let discovery = DiscoveryError::from(SmbusError::NoAdapterFound);
+        assert_eq!(discovery.retry_disposition(), RetryDisposition::AfterDelay);
+        let bus_error = Error::from(discovery);
         assert_eq!(bus_error.retry_disposition(), RetryDisposition::AfterDelay);
 
         let apply_error = Error::Apply {

@@ -7,9 +7,7 @@ use std::{error::Error as StdError, fmt, process::ExitCode};
 
 use clap::Parser;
 use cli::Command;
-use rgbctl::{
-    DeviceRegistry, DeviceSummary, RetryDisposition, UnavailableDevice, UnavailableReason,
-};
+use rgbctl::{DeviceHandle, DeviceSummary, RetryDisposition, UnavailableDevice, UnavailableReason};
 
 use crate::target::{DeviceSelector, device_name, device_type_name};
 
@@ -62,6 +60,12 @@ impl From<rgbctl::Error> for CommandError {
     }
 }
 
+impl From<rgbctl::DiscoveryError> for CommandError {
+    fn from(error: rgbctl::DiscoveryError) -> Self {
+        Self::Core(error.into())
+    }
+}
+
 fn main() -> ExitCode {
     let result = match Command::parse() {
         Command::List { target } => list(target.as_ref()),
@@ -78,36 +82,37 @@ fn main() -> ExitCode {
 }
 
 fn list(target: Option<&DeviceSelector>) -> Result<(), CommandError> {
-    let registry = DeviceRegistry::discover()?;
-    print!(
-        "{}",
-        render_list(&registry.summaries(), registry.unavailable(), target)?
-    );
+    let devices = rgbctl::discover()?;
+    let summaries = devices.iter().flatten().map(DeviceHandle::summary);
+    print!("{}", render_list(summaries, unavailable(&devices), target)?);
     Ok(())
 }
 
 fn set(target: &DeviceSelector, mode: &str) -> Result<(), CommandError> {
-    let mut registry = DeviceRegistry::discover()?;
-    let result = registry.apply(|id| target.matches(id), mode);
-    eprint!(
-        "{}",
-        render_skipped(&result, registry.unavailable(), target)
-    );
+    let mut devices = rgbctl::discover()?;
+    let result = rgbctl::apply(&mut devices, |id| target.matches(id), mode);
+    eprint!("{}", render_skipped(&result, unavailable(&devices), target));
     print!("{}", render_set(&result?, target, mode)?);
     Ok(())
+}
+
+fn unavailable(
+    devices: &[Result<DeviceHandle, UnavailableDevice>],
+) -> impl Iterator<Item = &UnavailableDevice> {
+    devices.iter().filter_map(|entry| entry.as_ref().err())
 }
 
 /// Renders the devices matching `target`, or every device when there is no target.
 ///
 /// Unavailable devices count as matches, so that their cause can be inspected.
-fn render_list(
-    devices: &[DeviceSummary],
-    unavailable: &[UnavailableDevice],
+fn render_list<'a>(
+    devices: impl IntoIterator<Item = &'a DeviceSummary>,
+    unavailable: impl IntoIterator<Item = &'a UnavailableDevice>,
     target: Option<&DeviceSelector>,
 ) -> Result<String, CommandError> {
     let selected = |id| target.is_none_or(|target| target.matches(id));
     let mut output = String::new();
-    for device in devices.iter().filter(|device| selected(&device.id)) {
+    for device in devices.into_iter().filter(|device| selected(&device.id)) {
         output += &format!(
             "{} [{}]: {} ({}) modes=[{}]\n",
             device_name(&device.id),
@@ -117,7 +122,10 @@ fn render_list(
             device.supported_modes.join(", ")
         );
     }
-    for device in unavailable.iter().filter(|device| selected(&device.id)) {
+    for device in unavailable
+        .into_iter()
+        .filter(|device| selected(&device.id))
+    {
         output += &describe_unavailable(device);
         output.push('\n');
     }
@@ -134,16 +142,16 @@ fn render_list(
 ///
 /// A failed write still warrants them, because its progress counts only the
 /// devices that were attempted. Failures before the first write do not.
-fn render_skipped(
+fn render_skipped<'a>(
     result: &Result<Vec<DeviceSummary>, rgbctl::Error>,
-    unavailable: &[UnavailableDevice],
+    unavailable: impl IntoIterator<Item = &'a UnavailableDevice>,
     target: &DeviceSelector,
 ) -> String {
     if !matches!(result, Ok(_) | Err(rgbctl::Error::Apply { .. })) {
         return String::new();
     }
     unavailable
-        .iter()
+        .into_iter()
         .filter(|device| device.reason == UnavailableReason::Incompatible)
         .filter(|device| target.matches(&device.id))
         .map(|device| format!("warning: skipped {}\n", describe_unavailable(device)))
