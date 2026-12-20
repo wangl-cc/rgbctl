@@ -27,6 +27,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Run tests
         run: cargo test --locked --workspace --all-features
+      - name: Verify systemd unit
+        run: |
+          sudo install -Dm755 target/debug/rgbctl /usr/bin/rgbctl
+          systemd-analyze verify --man=no \
+            systemd/rgbctl@.service:rgbctl@dram:off.service \
+            systemd/rgbctl@.service:rgbctl@dram-1:off.service
       - name: Check documentation
         env:
           RUSTDOCFLAGS: -D warnings
@@ -39,3 +45,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85.0
       - name: Test minimum supported Rust
         run: cargo test --locked --workspace --all-features
+
+  musl:
+    runs-on: ubuntu-latest
+    env:
+      RUST_TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install musl target
+        run: rustup target add "$RUST_TARGET"
+      - name: Run musl tests
+        run: cargo test --locked --workspace --all-features --target "$RUST_TARGET"
