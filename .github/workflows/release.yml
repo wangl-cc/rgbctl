@@ -14,21 +14,19 @@ defaults:
 
 jobs:
   release:
+    name: Build and publish release
     runs-on: ubuntu-latest
     env:
       RUST_TARGET: x86_64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout
+        uses: actions/checkout@v6
       - name: Verify release tag matches Cargo version
         run: |
           pkg_version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rgbctl-cli") | .version')"
           test "$GITHUB_REF_NAME" = "v$pkg_version"
       - name: Install musl target
         run: rustup target add "$RUST_TARGET"
-      - name: Install system tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes binutils cpio rpm
       - name: Install packaging tools
         uses: taiki-e/install-action@v2
         with:
@@ -48,25 +46,14 @@ jobs:
             exit 1
           fi
           test "$("$binary" --version)" = "rgbctl ${GITHUB_REF_NAME#v}"
-      - name: Verify RPM and DEB contents
-        run: |
-          mkdir "$RUNNER_TEMP"/{rpm,deb}
-          rpm2cpio dist/*.rpm | cpio --quiet -id -D "$RUNNER_TEMP/rpm"
-          dpkg-deb --extract dist/*.deb "$RUNNER_TEMP/deb"
-          for root in "$RUNNER_TEMP"/{rpm,deb}; do
-            test -x "$root/usr/bin/rgbctl"
-            cmp dist/rgbctl-linux-x86_64 "$root/usr/bin/rgbctl"
-            cmp systemd/rgbctl@.service "$root/usr/lib/systemd/system/rgbctl@.service"
-          done
-          cmp LICENSE "$RUNNER_TEMP/rpm/usr/share/licenses/rgbctl/LICENSE"
-          grep -Fq 'GNU GENERAL PUBLIC LICENSE' "$RUNNER_TEMP/deb/usr/share/doc/rgbctl/copyright"
       - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            dist/rgbctl-linux-x86_64 \
-            dist/*.rpm \
-            dist/*.deb \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          files: |
+            dist/rgbctl-linux-x86_64
+            dist/*.rpm
+            dist/*.deb

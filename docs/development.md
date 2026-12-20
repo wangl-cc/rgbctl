@@ -113,3 +113,13 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 ```
+
+After changing the systemd template, verify both instance forms on a system with `/usr/bin/rgbctl` installed.
+
+```bash
+systemd-analyze verify --man=no \
+  systemd/rgbctl@.service:rgbctl@dram:off.service \
+  systemd/rgbctl@.service:rgbctl@dram-1:off.service
+```
+
+After changing the packaging configuration or upgrading the packaging tools, build both packages with the commands in `.github/workflows/release.yml`. Check that each package includes the license, the unit at `/usr/lib/systemd/system/rgbctl@.service`, and an executable at `/usr/bin/rgbctl` identical to `dist/rgbctl-linux-x86_64`.
