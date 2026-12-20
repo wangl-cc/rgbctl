@@ -14,42 +14,52 @@ defaults:
 
 jobs:
   release:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
+    env:
+      RUST_TARGET: x86_64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal
+      - uses: actions/checkout@v6
       - name: Verify release tag matches Cargo version
         run: |
-          pkg_version="$(cargo +stable metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rgbctl-cli") | .version')"
+          pkg_version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rgbctl-cli") | .version')"
           test "$GITHUB_REF_NAME" = "v$pkg_version"
-      - name: Run tests
-        run: cargo +stable test --locked --workspace --all-features
+      - name: Test the release target
+        run: |
+          rustup target add "$RUST_TARGET"
+          cargo test --locked --workspace --all-features --target "$RUST_TARGET"
       - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes dpkg-dev rpm
-          cargo +stable install cargo-generate-rpm --version 0.21.0 --locked
-          cargo +stable install cargo-deb --version 2.11.0 --locked
+          sudo apt-get install --yes binutils cpio rpm
+          cargo install cargo-generate-rpm --version 0.21.0 --locked
+          cargo install cargo-deb --version 2.11.0 --locked
       - name: Build release assets
         run: |
-          cargo +stable build --release --locked
-          install -Dm755 target/release/rgbctl target/dist/rgbctl-linux-x86_64
-          cargo +stable generate-rpm -p crates/rgbctl-cli --output target/dist/
-          cargo +stable deb -p rgbctl-cli --no-build --output target/dist/
+          cargo build --release --locked --target "$RUST_TARGET"
+          install -Dm755 "target/$RUST_TARGET/release/rgbctl" target/dist/rgbctl-linux-x86_64
+          cargo generate-rpm -p crates/rgbctl-cli --target "$RUST_TARGET" --output target/dist/
+          cargo deb -p rgbctl-cli --target "$RUST_TARGET" --variant musl --no-build --no-strip --output target/dist/
       - name: Verify release assets
         run: |
-          test "$(target/dist/rgbctl-linux-x86_64 --version)" = "rgbctl ${GITHUB_REF_NAME#v}"
+          binary=target/dist/rgbctl-linux-x86_64
+          headers="$(readelf -l -d "$binary")"
+          if grep -Eq 'INTERP|NEEDED' <<< "$headers"; then
+            echo "Expected a static executable without a dynamic loader or shared libraries" >&2
+            exit 1
+          fi
+          test "$("$binary" --version)" = "rgbctl ${GITHUB_REF_NAME#v}"
 
           rpm_contents="$(rpm -qlp target/dist/*.rpm)"
           grep -Fx /usr/bin/rgbctl <<< "$rpm_contents"
           grep -Fx /usr/lib/systemd/system/rgbctl@.service <<< "$rpm_contents"
           grep -Fx /usr/share/licenses/rgbctl/LICENSE <<< "$rpm_contents"
+          rpm2cpio target/dist/*.rpm | cpio --quiet -i --to-stdout ./usr/bin/rgbctl | cmp "$binary" -
 
           package_root="$(mktemp -d)"
           trap 'rm -rf -- "$package_root"' EXIT
           dpkg-deb --extract target/dist/*.deb "$package_root"
           test -x "$package_root/usr/bin/rgbctl"
+          cmp "$binary" "$package_root/usr/bin/rgbctl"
           grep -Fq 'GNU GENERAL PUBLIC LICENSE' "$package_root/usr/share/doc/rgbctl/copyright"
 
           sudo install -Dm755 "$package_root/usr/bin/rgbctl" /usr/bin/rgbctl

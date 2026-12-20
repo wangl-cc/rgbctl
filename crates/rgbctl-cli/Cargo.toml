@@ -49,3 +49,7 @@ assets = [
     ["../../docs/development.md", "usr/share/doc/rgbctl/docs/development.md", "644"],
     ["../../docs/systemd.md", "usr/share/doc/rgbctl/docs/systemd.md", "644"],
 ]
+
+# The release workflow verifies static linkage. Keep $auto for native builds.
+[package.metadata.deb.variants.musl]
+depends = []

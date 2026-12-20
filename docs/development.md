@@ -92,7 +92,16 @@ cargo build --release --locked
 sudo install -Dm755 target/release/rgbctl /usr/local/bin/rgbctl
 ```
 
-GitHub releases include the `rgbctl-linux-x86_64` executable and RPM and DEB packages. Run `chmod +x rgbctl-linux-x86_64` after downloading the executable. The packages include the systemd template.
+The standalone `rgbctl-linux-x86_64` download and the RPM and DEB packages contain the same executable, statically linked against musl. It runs without glibc. Run `chmod +x rgbctl-linux-x86_64` after downloading the standalone executable. Both packages also include the systemd template.
+
+Use these commands to test and build the GitHub release target locally.
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo test --locked --workspace --all-features --target x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl
+target/x86_64-unknown-linux-musl/release/rgbctl --version
+```
 
 ## Checks
 
