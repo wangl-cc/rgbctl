@@ -1,7 +1,7 @@
 //! Device discovery and coordinated mode application.
 
 use crate::{
-    bus::smbus::SmbusBus,
+    bus::smbus::SmbusAdapter,
     device::{Device, DeviceId, DynDevice, UnavailableDevice, UnavailableReason},
     drivers::ene::EneDramDevice,
     error::{DiscoveryError, Error},
@@ -76,7 +76,7 @@ impl DeviceHandle {
 /// Returns [`DiscoveryError`] when no supported bus exists or a bus cannot be
 /// inspected, locked, or opened. No partial list is returned in that case.
 pub fn discover() -> Result<Vec<Result<DeviceHandle, UnavailableDevice>>, DiscoveryError> {
-    let buses = SmbusBus::discover_dimm_buses()?;
+    let buses = SmbusAdapter::discover_dimm_buses()?;
     let mut devices = Vec::new();
     for bus in &buses {
         devices.extend(into_handles(EneDramDevice::detect(bus)?));

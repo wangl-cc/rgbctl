@@ -18,7 +18,7 @@ use std::{fmt, str::FromStr, sync::Arc};
 use thiserror::Error;
 
 use crate::{
-    bus::smbus::{LinuxSmbusTarget, SmbusBus, SmbusError, SmbusIo},
+    bus::smbus::{LinuxSmbusTarget, SmbusAdapter, SmbusError, SmbusIo},
     device::{Device, DeviceId, DeviceType, UnavailableDevice, UnavailableReason},
     error::BoxError,
 };
@@ -257,7 +257,7 @@ impl EneDramDevice<LinuxSmbusTarget> {
     /// verified [`EneDramDevice`] per compatible DIMM slot, or an
     /// [`UnavailableDevice`] when the slot is incompatible or cannot be verified.
     pub(crate) fn detect(
-        bus: &SmbusBus,
+        bus: &SmbusAdapter,
     ) -> Result<Vec<Result<Self, UnavailableDevice>>, SmbusError> {
         let bus_label = bus.path().display().to_string();
         Self::detect_in(&bus_label, |address| bus.try_open_target(address))

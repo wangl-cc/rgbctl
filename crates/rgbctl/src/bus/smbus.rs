@@ -180,12 +180,12 @@ impl SmbusIo for LinuxSmbusTarget {
 }
 
 /// Discovered and exclusively locked SMBus host adapter.
-pub struct SmbusBus {
+pub struct SmbusAdapter {
     path: PathBuf,
     lock: Arc<BusLock>,
 }
 
-impl SmbusBus {
+impl SmbusAdapter {
     /// Discovers all supported DIMM/chipset SMBus adapters and locks each one.
     pub(crate) fn discover_dimm_buses() -> Result<Vec<Self>, SmbusError> {
         discover_dimm_buses_in(Path::new(SYSFS_I2C_DEVICES), Path::new(DEV_ROOT))
@@ -250,7 +250,7 @@ fn expected_pci_vendor(name: &str) -> Option<&'static str> {
 pub(crate) fn discover_dimm_buses_in(
     sysfs_root: &Path,
     dev_root: &Path,
-) -> Result<Vec<SmbusBus>, SmbusError> {
+) -> Result<Vec<SmbusAdapter>, SmbusError> {
     let mut matches: Vec<(u32, PathBuf)> = Vec::new();
 
     let entries = fs::read_dir(sysfs_root).map_err(|source| SmbusError::AdapterDirectory {
@@ -303,7 +303,7 @@ pub(crate) fn discover_dimm_buses_in(
     let mut buses = Vec::with_capacity(matches.len());
     for (_, path) in matches {
         let lock = Arc::new(BusLock::acquire(&path)?);
-        buses.push(SmbusBus { path, lock });
+        buses.push(SmbusAdapter { path, lock });
     }
     Ok(buses)
 }
