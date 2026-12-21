@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    env:
+      RUST_TARGET: x86_64-unknown-linux-musl
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Verify release tag matches Cargo version
+        run: |
+          pkg_version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rgbctl-cli") | .version')"
+          test "$GITHUB_REF_NAME" = "v$pkg_version"
+      - name: Install musl target
+        run: rustup target add "$RUST_TARGET"
+      - name: Install packaging tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-generate-rpm@0.21.1,cargo-deb@3.8.0
+      - name: Build release assets
+        run: |
+          cargo build --release --locked --target "$RUST_TARGET"
+          install -Dm755 "target/$RUST_TARGET/release/rgbctl" dist/rgbctl-linux-x86_64
+          cargo generate-rpm -p crates/rgbctl-cli --target "$RUST_TARGET" --output dist/
+          cargo deb -p rgbctl-cli --target "$RUST_TARGET" --variant musl --no-build --no-strip --output dist/
+      - name: Verify standalone binary
+        run: |
+          binary=dist/rgbctl-linux-x86_64
+          headers="$(readelf -l -d "$binary")"
+          if grep -Eq 'INTERP|NEEDED' <<< "$headers"; then
+            echo "Expected a static executable without a dynamic loader or shared libraries" >&2
+            exit 1
+          fi
+          test "$("$binary" --version)" = "rgbctl ${GITHUB_REF_NAME#v}"
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          files: |
+            dist/rgbctl-linux-x86_64
+            dist/*.rpm
+            dist/*.deb

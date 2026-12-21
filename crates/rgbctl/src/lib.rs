@@ -1,17 +1,36 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-
-//! Hardware-access building blocks for controlling allowlisted RGB devices.
+//! Core library for safe, OpenRGB-derived RGB hardware discovery and control.
 //!
-//! The library owns device identifiers, desired states, hardware matching,
-//! and controller access. Command-line parsing and process-level error
-//! reporting belong to the `rgbctl` binary.
+//! [`discover`] returns one result for each detected or suspected device.
+//! Inspect the list by reference and pass it intact to [`apply`] so that
+//! verification failures are considered when selecting devices by [`DeviceId`].
+//!
+//! ```no_run
+//! use rgbctl::{DeviceType, apply, discover};
+//!
+//! # fn main() -> Result<(), rgbctl::Error> {
+//! let mut devices = discover()?;
+//! for entry in &devices {
+//!     match entry {
+//!         Ok(handle) => println!("{:?}", handle.summary()),
+//!         Err(device) => eprintln!("{}: {}", device.location, device.source),
+//!     }
+//! }
+//! let changed = apply(&mut devices, |id| id.device_type == DeviceType::Dram, "off")?;
+//! println!("Updated {} devices", changed.len());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Bus transports and protocol drivers are internal. The library never accesses
+//! SPD EEPROMs, remaps device addresses, or writes lighting state to persistent
+//! controller storage.
 
-#![forbid(unsafe_code)]
+mod bus;
+mod control;
+mod device;
+mod drivers;
+mod error;
 
-mod domain;
-mod hardware;
-
-pub use domain::{
-    DeviceId, DeviceState, ParseDeviceIdError, ParseDeviceStateError, ParseStateError, State,
-};
-pub use hardware::{ApplyProgress, DeviceController, Error, ErrorKind, RetryDisposition};
+pub use control::{DeviceHandle, DeviceSummary, apply, discover};
+pub use device::{DeviceId, DeviceType, UnavailableDevice, UnavailableReason};
+pub use error::{DiscoveryError, Error, RetryDisposition};
